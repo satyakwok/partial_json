@@ -15,7 +15,8 @@
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--red);color:var(--white);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 .vein{position:relative;background:var(--black);overflow:hidden}
-#blood{position:absolute;inset:0 0 auto;width:100%;height:150px;pointer-events:none}
+#blood{position:absolute;inset:0 0 auto;width:100%;height:190px;pointer-events:none;transform-origin:top;animation:sag 9s ease-in-out infinite alternate;will-change:transform}
+@keyframes sag{from{transform:scaleY(.9)}}
 /* Cells move with transforms only, so a phone does not have to paint them again. */
 #cells i{position:absolute;left:-150px;background:center/contain no-repeat;animation:drift linear infinite;will-change:transform}
 @keyframes drift{from{transform:translate3d(0,0,0) rotate(0) scaleY(.92)}50%{transform:translate3d(calc(50vw + 150px),26px,0) rotate(150deg) scaleY(.6)}to{transform:translate3d(calc(100vw + 300px),0,0) rotate(300deg) scaleY(.92)}}
@@ -59,7 +60,7 @@ code{font:.93em ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere;fon
 [hidden]{display:none!important}
 /* On a phone the tube stands beside both boxes and all of it fits one screen. */
 @media(max-width:760px){
-.wrap{padding-inline:14px}#blood{height:84px}
+.wrap{padding-inline:14px}#blood{height:104px}
 header{padding-block:70px 12px}h1{margin-bottom:8px}header p{font-size:14px;line-height:1.4;text-wrap:balance}
 .stage{grid-template:196px 264px/58px minmax(0,1fr);gap:10px 8px;height:auto}
 .tube{grid-area:1/1/3/2}.bag{grid-area:1/2;padding:26px 8px 12px;border-width:4px;border-radius:14px 14px 26px 26px}.sheet{grid-area:2/2;padding:12px 14px 16px}
@@ -70,7 +71,7 @@ pre{font-size:13px;line-height:18px}.say{font-size:12.5px;line-height:16px;heigh
 .tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 8px;padding-block:14px 58px}button{padding:0 4px}
 .tools label{grid-column:1/-1;gap:8px;font-size:15px}.tools select,.tools input{flex:1}
 .pool svg{height:28px}.facts{grid-template-columns:minmax(0,1fr);padding-block:18px 40px;font-size:15px}}
-@media(prefers-reduced-motion:reduce){#cells i{animation:none}#fill{transition:none}}
+@media(prefers-reduced-motion:reduce){#cells i,#blood{animation:none}#fill{transition:none}}
 </style>
 </head>
 <body>
@@ -166,7 +167,6 @@ const cell=document.createElement('canvas');cell.width=cell.height=160;
 }
 let seed=7;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
 const cells=Array.from({length:26},()=>({x:rnd(),y:rnd(),z:.25+rnd()*.75,a:rnd()*6,s:rnd()-.5})).sort((a,b)=>a.z-b.z);
-const drips=Array.from({length:22},(_,i)=>({x:(i+.2+rnd()*.6)/22,w:7+rnd()*13,l:14+rnd()**2*88,p:rnd()*6,s:.25+rnd()*.5}));
 {
   const n=innerWidth>760?16:8,url=`url(${cell.toDataURL()})`;
   for(const c of cells.slice(-n)){
@@ -176,20 +176,45 @@ const drips=Array.from({length:22},(_,i)=>({x:(i+.2+rnd()*.6)/22,w:7+rnd()*13,l:
     e.style.backgroundImage=url;$('cells').append(e);
   }
 }
-const drawBlood=t=>{
-  const [g,w,h]=fitted($('blood'));
-  const small=w<=760, list=small?drips.filter((_,i)=>i%2):drips, top=small?12:20, len=small?.5:1;
-  g.beginPath();g.moveTo(-9,-9);g.lineTo(-9,top);
-  for(const d of list){
-    const x=d.x*w,l=top+d.l*len*(.8+.2*Math.sin(t*d.s+d.p)),r=d.w/(small?2.8:2);
-    g.lineTo(x-r-15,top);g.quadraticCurveTo(x-r,top,x-r,top+13);
-    g.lineTo(x-r*.8,l);g.bezierCurveTo(x-r*1.7,l+r*3.2,x+r*1.7,l+r*3.2,x+r*.8,l);
-    g.lineTo(x+r,top+13);g.quadraticCurveTo(x+r,top,x+r+15,top);
+// Blood that runs down from the top edge. It is lit pixel by pixel once, then only stretched by CSS.
+// Each run: place across the page, length, half width, and how thin the neck is.
+const runs=innerWidth>760
+  ?[[.036,.42,9,.6],[.072,1,14,.42],[.29,.24,9,.85],[.845,.3,8,.8],[.925,.72,12,.45],[.962,.36,8,.65]]
+  :[[.055,.8,7.5,.45],[.135,.36,5,.7],[.8,.3,5,.8],[.945,.62,8,.45]];
+let wide=0;
+const drawBlood=()=>{
+  const c=$('blood'),w=c.clientWidth,h=c.clientHeight;
+  if(w===wide)return;
+  wide=w;
+  const q=Math.min(devicePixelRatio||1,2,2600/w),W=c.width=Math.round(w*q),H=c.height=Math.round(h*q);
+  const g=c.getContext('2d'),img=g.createImageData(W,H),out=img.data,small=w<=760;
+  const deep=small?9:15,room=h-deep-10,k=small?7:13,round=small?6:10,far=99;
+  const drops=runs.map(([x,l,r,n])=>({x:x*w,end:deep+l*room-r,r,n}));
+  // Distance to the edge of the blood, positive inside. Smooth joins make the round corners.
+  const depth=new Float32Array(W*H);
+  for(let i=0;i<W;i++){
+    const x=i/q,near=drops.filter(d=>Math.abs(x-d.x)<d.r+k*3);
+    const edge=deep+Math.sin(x*.011+1)*deep*.3+Math.sin(x*.027)*deep*.16;
+    for(let j=0;j<H;j++){
+      const y=j/q;let d=y-edge;
+      for(const p of near){
+        const t=Math.max(0,Math.min(1,y/p.end)),neck=p.r*(1-(1-p.n)*Math.sin(Math.PI*Math.pow(t,.8))**2)*(.8+.2*t);
+        const e=y>p.end?Math.hypot(x-p.x,(y-p.end)*.86)-p.r:Math.abs(x-p.x)-neck;
+        const m=Math.max(k-Math.abs(d-e),0)/k;d=Math.min(d,e)-m*m*k*.25;
+      }
+      depth[j*W+i]=-d;
+    }
   }
-  g.lineTo(w+9,top);g.lineTo(w+9,-9);g.closePath();
-  const f=g.createLinearGradient(0,0,0,130);f.addColorStop(0,'#b8122b');f.addColorStop(1,'#8f0c20');g.fillStyle=f;g.fill();
-  g.strokeStyle='#ff8b9899';g.lineWidth=2;g.lineCap='round';
-  for(const d of list){const l=top+d.l*len*(.8+.2*Math.sin(t*d.s+d.p));g.beginPath();g.moveTo(d.x*w-d.w*.2,Math.max(top+6,l-16));g.lineTo(d.x*w-d.w*.22,l+1);g.stroke()}
+  const high=(i,j)=>{const v=Math.max(0,Math.min(1,depth[Math.max(0,Math.min(H-1,j))*W+Math.max(0,Math.min(W-1,i))]/round));return Math.sqrt(1-(1-v)*(1-v))*round};
+  for(let j=0;j<H;j++)for(let i=0;i<W;i++){
+    const d=depth[j*W+i];if(d<-1)continue;
+    const nx=(high(i-1,j)-high(i+1,j))*q/2,ny=(high(i,j-1)-high(i,j+1))*q/2,z=1/Math.hypot(nx,ny,1);
+    const light=Math.max(0,(-.5*nx-.15*ny+.85)*z),shine=Math.max(0,(-.52*nx+.08*ny+.85)*z)**60+.55*Math.max(0,(.1*nx+.62*ny+.78)*z)**90,back=Math.max(0,(.85*nx+.3*ny+.3)*z)**4;
+    const o=(j*W+i)*4,b=.2+.8*light;
+    out[o]=Math.min(255,205*b+215*shine+75*back);out[o+1]=Math.min(255,12*b+165*shine+14*back);out[o+2]=Math.min(255,36*b+170*shine+26*back);
+    out[o+3]=255*Math.max(0,Math.min(1,d*q+.5));
+  }
+  g.putImageData(img,0,0);
 };
 let goal=0,level=0,clot=0,bad=false,splash=0,fall=[],sparks=[];
 const pour=(full,err)=>{
@@ -235,7 +260,6 @@ const drawVial=(t,dt)=>{
 let before=0;
 const frame=ms=>{
   const t=ms/1000,dt=Math.min(.05,t-before);before=t;
-  if(scrollY<$('blood').clientHeight)drawBlood(t);
   drawVial(t,dt);
   if(!still)requestAnimationFrame(frame);
 };
@@ -300,7 +324,8 @@ $('again').onclick=()=>load(true);
 $('which').onchange=$('size').oninput=$('own').oninput=()=>load(true);
 load(!still);
 requestAnimationFrame(frame);
-if(still)addEventListener('resize',()=>frame(0));
+drawBlood();
+addEventListener('resize',()=>{drawBlood();if(still)frame(0)});
 }
 </script>
 </body>
