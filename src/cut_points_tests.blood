@@ -1,0 +1,296 @@
+namespace json_stream
+
+// The snapshot of a tool call at every cut point. Each document is fed one
+// byte at a time and `advance` runs after every byte.
+
+/// Tool calls covering escapes, characters of 1 to 4 bytes (raw and
+/// escaped), nesting, and numbers in every form the grammar allows.
+fn documents() -> Vec<str> {
+    [
+        "{\"name\":\"write_file\",\"arguments\":{\"path\":\"src/main.rs\",\"content\":\"fn main() {\\n\\tprintln!(\\\"h\\u00e9llo \\\\ \\/ \\ud83d\\ude00\\\");\\r\\n}\\b\\f\"}}",
+        "{\"name\":\"note\",\"arguments\":{\"t\u{e9}xt\":\"a \u{e9} \u{2192} \u{1f600} end\",\"\u{1f600}\":\"\u{2192}\"}}",
+        "{\"name\":\"plan\",\"arguments\":{\"steps\":[{\"id\":1,\"tags\":[\"a\",[\"b\",{}]],\"meta\":{\"deep\":{\"deeper\":[[],[null]]}}},{\"id\":2,\"tags\":[]}],\"empty\":{}}}",
+        "{\"name\":\"calc\",\"arguments\":{\"values\":[0,-0,7,-12.5e+3,1.0E-7,123456789012345678901234567890,0.5,3e2],\"ok\":true,\"no\":false,\"none\":null,\"last\":-1}}",
+    ]
+}
+
+/// A streamer holding the document `text`, fed whole and finished.
+fn parsed(text: str) -> Streamer fails { Error } {
+    let s = Streamer.with_snapshot(Limits.new())
+    s.feed(text)?
+    s.finish()?
+    let _ = s.advance()?
+    s
+}
+
+/// Checks that `new` extends `old`. Returns what is wrong, or "".
+fn extends(old: Value, new: Value, path: str) -> str {
+    if old.kind() != new.kind() { return "$path: ${old.to_json()} became ${new.to_json()}" }
+    if old.kind() == .String {
+        let a = old.as_str() ?? ""
+        let b = new.as_str() ?? ""
+        return if b.starts_with(a) { "" } else { "$path: string $a became $b" }
+    }
+    if old.kind() == .Array || old.kind() == .Object {
+        if new.len() < old.len() { return "$path: shrank from ${old.len()} to ${new.len()}" }
+        for i in 0..old.len() {
+            let .Some(x) = old.item(i) else { return "$path: no item $i" }
+            let .Some(y) = new.item(i) else { return "$path: no item $i" }
+            let here = "$path[$i]"
+            if old.kind() == .Object {
+                let a = old.key_at(i) ?? "?"
+                let b = new.key_at(i) ?? "??"
+                if a != b { return "$here: key $a became $b" }
+            }
+            // A member followed by another one is complete.
+            if i + 1 < old.len() && x.to_json() != y.to_json() { return "$here: complete member changed" }
+            let inner = extends(x, y, here)
+            if inner.len() > 0 { return inner }
+        }
+        return ""
+    }
+    // A number, true, false or null never changes once shown.
+    if old.to_json() == new.to_json() { "" } else { "$path: ${old.to_json()} became ${new.to_json()}" }
+}
+
+/// Every object has as many keys as values, and `get`, `key_at` and `item`
+/// agree. Returns what is wrong, or "".
+fn walk_agrees(v: Value, path: str) -> str {
+    for i in 0..v.len() {
+        let .Some(child) = v.item(i) else { return "$path: item $i missing" }
+        if v.kind() == .Object {
+            let .Some(key) = v.key_at(i) else { return "$path: key $i missing" }
+            let .Some(by_key) = v.get(key) else { return "$path: get $key missing" }
+            if by_key.to_json() != child.to_json() { return "$path: get and item differ at $key" }
+        } else if v.key_at(i) is .Some(_) {
+            return "$path: a key on a value that is not an object"
+        }
+        let inner = walk_agrees(child, "$path[$i]")
+        if inner.len() > 0 { return inner }
+    }
+    if v.item(v.len()) is .Some(_) || v.key_at(v.len()) is .Some(_) { return "$path: a member past len" }
+    ""
+}
+
+test "documents are valid" {
+    for doc in documents() {
+        let s = parsed(doc)?
+        assert s.snapshot() is .Some(_)
+    }
+}
+
+test "snapshot reparses and never shrinks at every cut point" {
+    for doc in documents() {
+        let input = std.bytes.of_str(doc)
+        let want = snapshot_text(parsed(doc)?)
+        let s = Streamer.with_snapshot(Limits.new())
+        let previous = "-"
+        for cut in 1..=input.len() {
+            s.feed(input[cut - 1..cut])?
+            assert advance_text(mut s) == "NEED"
+            let now = snapshot_text(s)
+            if now != "-" {
+                // The text of the snapshot is valid JSON for the same value.
+                let again = parsed(now)?
+                std.test.assert_eq_str("cut $cut round trip", snapshot_text(again), now)
+                let .Some(value) = s.snapshot() else { fail std.NotFound {} }
+                std.test.assert_eq_str("cut $cut walk", walk_agrees(value, "$"), "")
+                if previous != "-" {
+                    let before = parsed(previous)?
+                    let .Some(old) = before.snapshot() else { fail std.NotFound {} }
+                    std.test.assert_eq_str("cut $cut extends", extends(old, value, "$"), "")
+                }
+            } else {
+                std.test.assert_msg(previous == "-", "cut $cut: snapshot disappeared")
+            }
+            std.test.assert_eq_str("cut $cut one chunk", snapshot_of(input[0..cut]), now)
+            previous = now
+        }
+        s.finish()?
+        assert advance_text(mut s) == "EOF"
+        assert snapshot_text(s) == want
+    }
+}
+
+test "final snapshot is the same for every split" {
+    for doc in documents() {
+        let input = std.bytes.of_str(doc)
+        let want = snapshot_text(parsed(doc)?)
+        for cut in 0..=input.len() {
+            let s = Streamer.with_snapshot(Limits.new())
+            s.feed(input[0..cut])?
+            let _ = s.advance()?
+            s.feed(input[cut..])?
+            let _ = s.advance()?
+            s.finish()?
+            assert advance_text(mut s) == "EOF"
+            std.test.assert_eq_str("cut $cut", snapshot_text(s), want)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// When a member shows up
+// ---------------------------------------------------------------------------
+
+/// One member of the document below and the cut from which it must show.
+struct Member {
+    /// "" for the root object, "e" for the array, "f" for the inner object.
+    parent: str
+    key: str
+    /// The value as it reads once complete, in compact JSON.
+    value: str
+    /// The member shows when at least this many bytes were fed.
+    from: u64
+}
+
+const RULES_DOC: str = "{\"alpha\": 12.5e3, \"b\": true, \"c\" :null , \"d\":false, \"e\": [10, -2, true, \"st\", null, 3] , \"f\": {\"g\": 7, \"h\": \"x\", \"k\": false}, \"i\": \"str\", \"j\": 0}"
+
+/// The members of `RULES_DOC`. `from` is worked out from the text alone:
+/// a string, array or object shows at its first byte, `true`, `false` and
+/// `null` at their last byte, and a number one byte later, because only
+/// the next byte shows that the number is over.
+fn members() -> Vec<Member> fails { std.NotFound } {
+    let doc = RULES_DOC
+    let out: Vec<Member> = []
+    let top = [("alpha", "12.5e3"), ("b", "true"), ("c", "null"), ("d", "false"), ("e", "["), ("f", "{"), ("i", "\"str\""), ("j", "0")]
+    for pair in top {
+        let key_at = doc.find("\"${pair.0}\"")?
+        let at = doc.find_from(pair.1, key_at + pair.0.len() + 2)?
+        out.push(Member { parent: "", key: pair.0.clone(), value: pair.1.clone(), from: shows_from(pair.1, at) })
+    }
+    let e_at = doc.find("\"e\"")?
+    let from: u64 = e_at
+    for item in ["10", "-2", "true", "\"st\"", "null", "3"] {
+        let at = doc.find_from(item, from)?
+        out.push(Member { parent: "e", key: "", value: item.clone(), from: shows_from(item, at) })
+        from = at + item.len()
+    }
+    let f_at = doc.find("\"f\"")?
+    for pair in [("g", "7"), ("h", "\"x\""), ("k", "false")] {
+        let key_at = doc.find_from("\"${pair.0}\"", f_at)?
+        let at = doc.find_from(pair.1, key_at + pair.0.len() + 2)?
+        out.push(Member { parent: "f", key: pair.0.clone(), value: pair.1.clone(), from: shows_from(pair.1, at) })
+    }
+    out
+}
+
+fn shows_from(value: str, at: u64) -> u64 {
+    let first = value.byte(0)
+    if first == '"' || first == '[' || first == '{' { return at + 1 }
+    if first == 't' || first == 'f' || first == 'n' { return at + value.len() }
+    at + value.len() + 1
+}
+
+/// What `v` must hold after `cut` bytes: the members of `parent` that show,
+/// as `key=kind` in order. A scalar is checked against its final text.
+fn expected_members(all: Vec<Member>, parent: str, cut: u64) -> str {
+    let out = ""
+    for m in all {
+        if m.parent == parent && cut >= m.from {
+            out.push(m.key)
+            out.push("=")
+            let first = m.value.byte(0)
+            if first == '"' || first == '[' || first == '{' {
+                out.push(m.value[0..1])
+            } else {
+                out.push(m.value)
+            }
+            out.push(" ")
+        }
+    }
+    out
+}
+
+/// The members `v` holds, read with `len`, `key_at` and `item`.
+fn seen_members(v: Value) -> str {
+    let out = ""
+    for i in 0..v.len() {
+        let .Some(child) = v.item(i) else { return "item $i missing" }
+        if v.kind() == .Object {
+            let .Some(key) = v.key_at(i) else { return "key $i missing" }
+            out.push(key)
+        }
+        out.push("=")
+        if child.kind() == .String {
+            out.push("\"")
+        } else if child.kind() == .Array {
+            out.push("[")
+        } else if child.kind() == .Object {
+            out.push("{")
+        } else {
+            out.push(child.to_json())
+        }
+        out.push(" ")
+    }
+    out
+}
+
+fn check_rules(s: Streamer, all: Vec<Member>, cut: u64, label: str) needs { std.test.Asserts } {
+    let .Some(root) = s.snapshot() else {
+        std.test.assert_msg(cut == 0, "$label: no snapshot")
+        return
+    }
+    std.test.assert_eq_str("$label root", seen_members(root), expected_members(all, "", cut))
+    if root.get("e") is .Some(e) {
+        std.test.assert_eq_str("$label e", seen_members(e), expected_members(all, "e", cut))
+    } else {
+        std.test.assert_eq_str("$label e not there", "", expected_members(all, "e", cut))
+    }
+    if root.get("f") is .Some(f) {
+        std.test.assert_eq_str("$label f", seen_members(f), expected_members(all, "f", cut))
+    } else {
+        std.test.assert_eq_str("$label f not there", "", expected_members(all, "f", cut))
+    }
+    std.test.assert_eq_str("$label walk", walk_agrees(root, "$"), "")
+}
+
+test "a key shows when its value does, and a number or literal only when complete, at every cut point" {
+    let all = members()?
+    assert all.len() == 17
+    let input = std.bytes.of_str(RULES_DOC)
+    // The numbers the table gives, spot checked by hand: `"alpha": 12.5e3,`
+    // has its number at bytes 10 to 15, so it shows once byte 16 (the comma)
+    // was fed, 17 bytes in all.
+    assert all[0].from == 17
+    assert all[1].from == input.len() - (RULES_DOC.len() - RULES_DOC.find("true")?) + 4
+    let s = Streamer.with_snapshot(Limits.new())
+    for cut in 1..=input.len() {
+        s.feed(input[cut - 1..cut])?
+        assert advance_text(mut s) == "NEED"
+        check_rules(s, all, cut, "byte by byte, cut $cut")
+        let fresh = Streamer.with_snapshot(Limits.new())
+        fresh.feed(input[0..cut])?
+        assert advance_text(mut fresh) == "NEED"
+        check_rules(fresh, all, cut, "one chunk, cut $cut")
+        // The same holds when only events are pulled.
+        let pulled = Streamer.with_snapshot(Limits.new())
+        pulled.feed(input[0..cut])?
+        let events = ""
+        pull(mut pulled, mut events, WHOLE)?
+        check_rules(pulled, all, cut, "events, cut $cut")
+    }
+    s.finish()?
+    assert advance_text(mut s) == "EOF"
+    assert snapshot_text(s) == "{\"alpha\":12.5e3,\"b\":true,\"c\":null,\"d\":false,\"e\":[10,-2,true,\"st\",null,3],\"f\":{\"g\":7,\"h\":\"x\",\"k\":false},\"i\":\"str\",\"j\":0}"
+}
+
+test "a root number or literal shows only when complete" {
+    for doc in ["true", "false", "null"] {
+        let input = std.bytes.of_str(doc)
+        for cut in 1..=input.len() {
+            let want = if cut == input.len() { doc.clone() } else { "-" }
+            assert snapshot_of(input[0..cut]) == want
+        }
+    }
+    // A number at the root is complete only at `finish` or at the next byte.
+    assert snapshot_of("-12.5e+3") == "-"
+    assert snapshot_of("-12.5e+3 ") == "-12.5e+3"
+    let s = Streamer.with_snapshot(Limits.new())
+    s.feed("-12.5e+3")?
+    assert advance_text(mut s) == "NEED"
+    assert s.snapshot() is .None
+    s.finish()?
+    assert advance_text(mut s) == "EOF"
+    assert snapshot_text(s) == "-12.5e+3"
+}
