@@ -30,6 +30,9 @@ jobs:
           sh "$RUNNER_TEMP/install.sh" --version latest
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood --version
+      - name: Get test dependencies
+        # The lock names the pinned release. Move it to the installed one, in this run only.
+        run: blood pkg update
       - name: Check
         run: blood check
       - name: Test

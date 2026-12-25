@@ -21,7 +21,11 @@ error.
 
 It is a port of `PushStreamer` from the Rust crate
 [reliakit-json](https://github.com/satyakwok/reliakit). No FFI, no unsafe, no
-dependencies, and the package asks for no capabilities (`caps: []`).
+runtime dependencies.
+
+The package declares `caps: []`. With that, the Blood compiler checks that
+the library cannot use files, the network, the clock or any other host
+service. It can only work on the bytes you give it.
 
 ## Install
 
@@ -212,6 +216,20 @@ blood lint
 `tests/fixtures/rust_push.tsv` holds the events, errors and final values the
 Rust `PushStreamer` gives for 7,310 inputs. The tests run each input in many
 chunkings, including every split into two chunks, and compare.
+
+### The property test
+
+`src/verify_tests.blood` uses Blood's `verify` package, as a test dependency
+only. It draws random documents, about half of them broken (a flipped bit, a
+cut, an extra byte, a byte that is not UTF-8), and feeds each one whole and
+in random chunks. Both runs must give the same events, the same error and
+the same final value. It runs 2,000 trials with the default limits and 2,000
+with tight limits, from fixed seeds, and shrinks a failing input.
+
+What it shows: on the sampled inputs, the result does not depend on how the
+input is split. What it does not show: that this holds for every input, or
+that the result is the right one. Sampled runs are evidence, not proof.
+Whether the result is right is checked by the Rust fixture above.
 
 ## License
 

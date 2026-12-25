@@ -1,0 +1,171 @@
+namespace json_stream
+
+// A property test with pkg/verify (a test dependency only). It draws random
+// documents, valid and broken, feeds each one whole and in random chunks,
+// and checks that both runs give the same events, error and final value.
+//
+// A failing trial is a real bug and is shrunk to a small input. Passing
+// trials are samples: they are evidence, not a proof.
+
+/// Appends a random JSON value. `depth` bounds the nesting.
+fn draw_value(mut t: std.Tape, depth: u64, mut out: str) {
+    let pick = if depth == 0 { 4 + t.pick(6) } else { t.pick(10) }
+    if pick < 2 {
+        out.push("[")
+        let n = t.pick(4)
+        for i in 0..n {
+            if i > 0 { out.push(if t.bool() { "," } else { " ,\n " }) }
+            draw_value(mut t, depth - 1, mut out)
+        }
+        out.push("]")
+    } else if pick < 4 {
+        out.push("{")
+        let n = t.pick(4)
+        for i in 0..n {
+            if i > 0 { out.push(",") }
+            // Now and then a key repeats, which must be an error.
+            let name = if t.pick(12) == 0 { 0 } else { i }
+            out.push("\"k$name\"")
+            out.push(if t.bool() { ":" } else { " :\t" })
+            draw_value(mut t, depth - 1, mut out)
+        }
+        out.push("}")
+    } else if pick == 4 {
+        let words = ["true", "false", "null"]
+        out.push(words[t.pick(3)])
+    } else if pick < 7 {
+        let numbers = ["0", "-0", "12", "-3.25", "1e5", "6.02E+23", "-0.5e-10", "123456789012345678901234567890"]
+        out.push(numbers[t.pick(8)])
+    } else {
+        out.push("\"")
+        let pieces = ["a", "xyz", "\\n", "\\\"", "\\\\", "\\/", "\\u00e9", "\\ud83d\\ude00", "\u{e9}", "\u{20ac}", "\u{1d11e}", " "]
+        let n = t.pick(6)
+        for _ in 0..n {
+            out.push(pieces[t.pick(12)])
+        }
+        out.push("\"")
+    }
+}
+
+/// A random document as bytes. About half are left valid. The rest get one
+/// change: a flipped bit, a cut, an extra byte, or a byte that is not UTF-8.
+fn draw_document(mut t: std.Tape) -> Vec<u8> {
+    let text = ""
+    draw_value(mut t, 3, mut text)
+    let bytes = std.bytes.of_str(text)
+    let change = t.pick(8)
+    if change >= 4 || bytes.len() == 0 { return bytes }
+    let at = t.pick(bytes.len())
+    let out: Vec<u8> = []
+    let extras = "{}[],:\" x\\-0e.tn"
+    let broken: Vec<u8> = [0xFF, 0xC3, 0xE2, 0x80, 0xF0, 0xED]
+    for i in 0..bytes.len() {
+        if i == at {
+            if change == 0 {
+                out.push(bytes[i] ^ (1 << t.pick(8).to_u8()))
+                continue
+            }
+            if change == 1 { break }
+            if change == 2 { out.push(extras.byte(t.pick(extras.len()))) }
+            if change == 3 { out.push(broken[t.pick(broken.len())]) }
+        }
+        out.push(bytes[i])
+    }
+    out
+}
+
+/// Random chunk sizes that cover `len` bytes.
+fn draw_chunks(mut t: std.Tape, len: u64) -> Vec<u64> {
+    let sizes: Vec<u64> = []
+    let left = len
+    while left > 0 {
+        let most = if left < 9 { left } else { 9 }
+        let size = t.uint_span(1, most)
+        sizes.push(size)
+        left -= size
+    }
+    sizes
+}
+
+/// Feeds `input` in chunks of `sizes` and pulls events. `eager` pulls after
+/// every chunk, otherwise only after `finish`. Returns
+/// `events|result|final snapshot`.
+fn outcome(input: [u8], limits: Limits, sizes: [u64], eager: bool) -> str {
+    let s = Streamer.with_snapshot(limits)
+    let events = ""
+    let result = try {
+        let at: u64 = 0
+        for size in sizes {
+            s.feed(input[at..at + size])?
+            at += size
+            if eager { pull(mut s, mut events, WHOLE)? }
+        }
+        s.finish()?
+        pull(mut s, mut events, WHOLE)?
+        "ok"
+    } catch { e => show_error(e) }
+    if result != "ok" { return "$events|$result|-" }
+    "$events|$result|${snapshot_text(s)}"
+}
+
+/// The same input parsed with `advance` only. Returns `result|final snapshot`.
+fn outcome_advance(input: [u8], limits: Limits, sizes: [u64]) -> str {
+    let s = Streamer.with_snapshot(limits)
+    let result = try {
+        let at: u64 = 0
+        for size in sizes {
+            s.feed(input[at..at + size])?
+            at += size
+            let _ = s.advance()?
+        }
+        s.finish()?
+        let _ = s.advance()?
+        "ok"
+    } catch { e => show_error(e) }
+    if result != "ok" { return "$result|-" }
+    "$result|${snapshot_text(s)}"
+}
+
+fn tail_of(run: str) -> str {
+    let bar = run.find("|") ?? 0
+    run[bar + 1..].clone()
+}
+
+fn same_whole_and_chunked(mut t: std.Tape, limits: Limits) -> bool {
+    let input = draw_document(mut t)
+    let sizes = draw_chunks(mut t, input.len())
+    let whole = outcome(input, limits, [input.len()], false)
+    t.show("input", hex(input))
+    t.show("whole", whole.clone())
+    let eager = outcome(input, limits, sizes, true)
+    let late = outcome(input, limits, sizes, false)
+    let advanced = outcome_advance(input, limits, sizes)
+    eager == whole && late == whole && advanced == tail_of(whole)
+}
+
+test "verify: whole and random chunks give the same events, error and final value" {
+    verify.property(seed: 20261226, trials: 2000) { mut t =>
+        same_whole_and_chunked(mut t, Limits.new())
+    }
+}
+
+test "verify: the same holds under tight limits" {
+    let tight = Limits { max_depth: 3, max_array_items: 2, max_object_members: 2, max_total_nodes: 6, max_string_bytes: 3, max_key_bytes: 2, max_number_bytes: 3, max_total_decoded_string_bytes: 6, ..Limits.new() }
+    verify.property(seed: 494, trials: 2000) { mut t =>
+        same_whole_and_chunked(mut t, tight)
+    }
+}
+
+test "verify: the generator makes both valid and broken documents" {
+    // Guards the mix, so the two properties above are not vacuous.
+    let ok: u64 = 0
+    let failed: u64 = 0
+    for seed in 0..400 {
+        let t = std.tape.fresh(seed)
+        let input = draw_document(mut t)
+        let run = outcome(input, Limits.new(), [input.len()], false)
+        if run.contains("|ok|") { ok += 1 } else { failed += 1 }
+    }
+    assert ok > 100
+    assert failed > 100
+}
