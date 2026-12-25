@@ -1,14 +1,13 @@
 namespace tool_call
 
-/// A tool call as a model might send it, cut in the middle of keys, of a
-/// string and of a literal.
+/// Tool call arguments as a model might send them, cut in the middle of
+/// a string and in the middle of a key.
 pub fn chunks() -> Vec<str> {
     [
-        "{\"name\": \"write_file\", \"argu",
-        "ments\": {\"path\": \"notes.md\", \"con",
-        "tent\": \"# Plan\\n- read the R",
-        "FC\\n- ship\", \"append\": fal",
-        "se}}",
+        "{\"city\": \"Jak",
+        "arta\", \"no",
+        "te\": \"bring an",
+        " umbrella\"}",
     ]
 }
 

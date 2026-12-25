@@ -7,7 +7,7 @@ test "README shows the real output of this example" {
     provide { std.sys.Host } {
         let readme = std.sys.Fs.read_text("README.md")?
         let printed = output()?
-        assert printed.len() > 300
+        assert printed.len() > 100
         assert readme.contains("```text\n$printed```")
     }
 }

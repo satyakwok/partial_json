@@ -1,25 +1,23 @@
 # partial_json
 
-Read JSON while it is still arriving. For Blood.
+Read JSON while it is still arriving. For [Blood](https://github.com/anomalyco/blood).
 
 [![ci](https://github.com/satyakwok/partial_json/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/satyakwok/partial_json/actions/workflows/ci.yml)
 
 ## What you get
 
-A model sends a tool call a few bytes at a time. After each chunk you can
-read the document as far as it has arrived:
+A model sends tool call arguments a few bytes at a time. After each chunk
+you can read the document as far as it has arrived:
 
 ```text
-chunk  {"name": "write_file", "argu
-reads  {"name":"write_file"}
-chunk  ments": {"path": "notes.md", "con
-reads  {"name":"write_file","arguments":{"path":"notes.md"}}
-chunk  tent": "# Plan\n- read the R
-reads  {"name":"write_file","arguments":{"path":"notes.md","content":"# Plan\n- read the R"}}
-chunk  FC\n- ship", "append": fal
-reads  {"name":"write_file","arguments":{"path":"notes.md","content":"# Plan\n- read the RFC\n- ship"}}
-chunk  se}}
-reads  {"name":"write_file","arguments":{"path":"notes.md","content":"# Plan\n- read the RFC\n- ship","append":false}}
+chunk  {"city": "Jak
+reads  {"city":"Jak"}
+chunk  arta", "no
+reads  {"city":"Jakarta"}
+chunk  te": "bring an
+reads  {"city":"Jakarta","note":"bring an"}
+chunk   umbrella"}
+reads  {"city":"Jakarta","note":"bring an umbrella"}
 ```
 
 This is the output of `blood run tool_call.main`. A test compares it with
@@ -35,16 +33,19 @@ blood pkg add github:satyakwok/partial_json@v0.1.0
 
 ```blood
 namespace short
-
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    let s = partial_json.Streamer.with_snapshot(partial_json.Limits.new())
+    let limits = partial_json.Limits.new()
+    let s = partial_json.Streamer.with_snapshot(limits)
     try {
         s.feed("{\"city\": \"Jak")?
         let _ = s.advance()?
         let .Some(doc) = s.snapshot() else { return 1 }
         std.sys.Stdio.write_out("${doc.to_json()}\n")?
         0
-    } catch { partial_json.Error { .. } => 1, std.sys.IoError { .. } => 2 }
+    } catch {
+        partial_json.Error { .. } => 1,
+        std.sys.IoError { .. } => 2,
+    }
 }
 ```
 
