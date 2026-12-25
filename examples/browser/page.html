@@ -3,60 +3,70 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
+<meta name="theme-color" content="#0d0203">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2C20 10 26 15 26 21a10 10 0 0 1-20 0C6 15 12 10 16 2z' fill='%23d3122c'/%3E%3C/svg%3E">
 <title>partial_json live demo</title>
 <meta name="description" content="Watch a JSON document grow while its text is still arriving. The parser is written in Blood and runs in this page.">
 <style>
-:root{color-scheme:light dark;--bg:light-dark(#fff,#170708);--ink:light-dark(#1d0d0f,#f7eaea);--soft:light-dark(#6d5457,#c3a5a8);--line:light-dark(#e6d5d7,#4a2529);--deep:light-dark(#6b0f1a,#3d0a11);--on:#fff3f3;--faint:#d9a0a6;--hot:light-dark(#c4122f,#ff8795);--mark:light-dark(#ffdfe3,#5c1a24)}
+/* Grenze Gotisch, Copyright 2020 The Grenze Gotisch Project Authors, SIL Open Font License 1.1. Only the letters of the title. */
+@font-face{font-family:"Grenze Gotisch";font-weight:800;font-display:swap;src:url(data:font/woff2;base64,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) format("woff2")}
+:root{color-scheme:dark;--bg:#0d0203;--ink:#f8e6e4;--soft:#c79a9a;--line:#4b151b;--hot:#ff3b4e;--red:#c20f28;--glass:#190608e6}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
-.pad{padding-inline:max(5vw,16px)}
-header{padding-block:28px 20px}
-h1{font-size:clamp(30px,5vw,46px);line-height:1.05;margin:0 0 10px;letter-spacing:-.02em;text-wrap:balance}
-p{margin:0;max-width:66ch}a{color:var(--hot)}
-.stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:400px}
-.stage>section{padding-block:20px 24px;display:flex;flex-direction:column;gap:12px}
-.in{background:var(--deep);color:var(--on);padding-left:max(5vw,16px);padding-right:28px}
-.out{border-block:1px solid var(--line);padding-right:max(5vw,16px);padding-left:28px}
-h2{font-size:17px;margin:0;font-weight:650}
-pre,textarea{font:15px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;flex:1}
-.in pre span{color:var(--faint);opacity:.6}
-.in pre b{font-weight:400;border-right:2px solid #fff;margin-right:-2px}
-.out mark{background:var(--mark);color:inherit;border-radius:3px}
-textarea{width:100%;background:#0003;color:inherit;border:1px solid var(--faint);border-radius:6px;padding:10px;resize:vertical;min-height:230px;font-size:16px}
-.say{font-size:15px;min-height:48px}.say b{font-weight:650}.bad{color:var(--hot)}
-.tools{display:flex;flex-wrap:wrap;gap:12px 22px;align-items:center;padding-block:18px}
-button,select{font:inherit;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
-select{background:var(--bg)}
-#play{background:var(--hot);border-color:var(--hot);color:light-dark(#fff,#2a060b);font-weight:650;min-width:92px}
-:focus-visible{outline:3px solid var(--hot);outline-offset:2px}.in :focus-visible{outline-color:#fff}
-label{display:flex;gap:10px;align-items:center}input[type=range]{accent-color:var(--hot);width:130px;min-height:44px}
-output{min-width:9ch;font-variant-numeric:tabular-nums}
-.facts{border-top:1px solid var(--line);padding-block:28px 48px;display:grid;gap:14px}
-code{font:.93em ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip;position:relative}
+#blood{position:absolute;inset:0 0 auto;width:100%;height:760px;pointer-events:none}
+.wrap{position:relative;max-width:1240px;margin:auto;padding-inline:max(4vw,16px)}
+header{padding-block:clamp(112px,10vw,132px) 28px;text-align:center}
+h1{font:800 clamp(54px,9vw,112px)/.88 "Grenze Gotisch",Georgia,serif;margin:0 0 14px;color:#fff1ee;text-shadow:0 3px 0 #7d0a1b,0 10px 34px #ff1f3a66;text-wrap:balance}
+p{margin:0;max-width:62ch}header p{margin-inline:auto;font-size:18px}
+a{color:#ff7a86;text-underline-offset:3px}a:hover{color:#fff}
+.stage{display:grid;grid-template-columns:minmax(0,1fr) 150px minmax(0,1fr);align-items:stretch}
+.stage>section{background:var(--glass);border:1px solid var(--line);border-radius:14px;padding:20px 22px;display:flex;flex-direction:column;gap:12px;min-height:350px}
+.tube{position:relative}#vial{position:absolute;inset:0;width:100%;height:100%}
+h2{font-size:17px;margin:0;font-weight:650;color:#ffb3ba}
+pre,textarea{font:15px/1.65 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;flex:1}
+.in pre span{color:#8d5a5e}.in pre i{font-style:normal;color:#ff8d98;text-shadow:0 0 14px #ff2a45}
+.in pre u{display:inline-block;width:9px;height:9px;margin:0 3px;background:var(--hot);border-radius:0 50% 50% 50%;transform:rotate(45deg);box-shadow:0 0 12px var(--hot)}
+.out mark{background:#a80d2473;color:#fff;border-radius:3px;text-shadow:0 0 12px #ff5b6e}
+textarea{width:100%;background:#0008;color:inherit;border:1px solid var(--line);border-radius:8px;padding:10px;resize:vertical;min-height:230px;font-size:16px}
+.say{font-size:15px;min-height:58px;border-top:1px solid var(--line);padding-top:10px;color:var(--soft)}.say b{color:var(--ink);font-weight:650}
+.bad{color:#ffc0a8}.good{color:#fff}
+.tools{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:center;padding-block:26px 40px}
+button,select{font:inherit;min-height:44px;padding:0 18px;border-radius:22px;border:1px solid #7a1c28;background:#210709;color:inherit;cursor:pointer}
+button:hover,select:hover{border-color:var(--hot)}
+#play{background:linear-gradient(#e0193a,#a00a20);border-color:#ff5567;color:#fff;font-weight:650;min-width:104px;box-shadow:0 6px 26px #e0193a59}
+:focus-visible{outline:3px solid #ffb3ba;outline-offset:2px}
+label{display:flex;gap:10px;align-items:center}input[type=range]{accent-color:#e0193a;width:140px;min-height:44px}
+output{min-width:8ch;font-variant-numeric:tabular-nums}
+.facts{border-top:1px solid var(--line);padding-block:34px 60px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px 36px;color:#dfbcbb}
+code{font:.93em ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere;color:#fff}
 [hidden]{display:none!important}
-@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}.stage>section{padding-inline:16px}.in pre{min-height:150px}.out pre{min-height:230px}}
+@media(max-width:760px){.stage{grid-template-columns:minmax(0,1fr)}.tube{height:190px}.stage>section{min-height:0;padding:16px}.in pre{min-height:128px}.out pre{min-height:200px}.facts{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
 <body>
-<header class="pad">
-<h1>Read JSON before it has all arrived</h1>
+<canvas id="blood" aria-hidden="true"></canvas>
+<div class="wrap">
+<header>
+<h1>Read JSON drop by drop</h1>
 <p>A model sends its answer in small pieces. <code>JSON.parse</code> has to wait for the last one. <a href="https://github.com/satyakwok/partial_json">partial_json</a> gives you the document after each piece.</p>
 </header>
 <main>
 <div class="stage">
 <section class="in"><h2 id="h-in">Text that has arrived</h2><pre id="text"></pre><textarea id="own" aria-labelledby="h-in" maxlength="2000" spellcheck="false" hidden></textarea><div class="say" id="native"></div></section>
+<div class="tube"><canvas id="vial" aria-hidden="true"></canvas></div>
 <section class="out"><h2>What you can read now</h2><pre id="doc"></pre><div class="say" id="state" role="status"></div></section>
 </div>
-<div class="tools pad">
-<button id="play">Pause</button><button id="step">Next piece</button><button id="again">Start over</button>
+<div class="tools">
+<button id="play">Pause</button><button id="step">Next drop</button><button id="again">Start over</button>
 <label for="which">Text <select id="which"></select></label>
-<label for="size">Piece <input id="size" type="range" min="1" max="32" value="6"><output id="sizeout" for="size"></output></label>
+<label for="size">Drop <input id="size" type="range" min="1" max="32" value="6"><output id="sizeout" for="size"></output></label>
 </div>
 </main>
-<div class="facts pad">
+<div class="facts">
 <p>The parser is written in <a href="https://github.com/anomalyco/blood">Blood</a> and runs here as WebAssembly. Nothing leaves this page. It parses all pieces at once, and the page then plays the result of each piece slowly.</p>
 <p>Strings grow as they arrive. A number shows when it is complete, because <code>12</code> may still become <code>123</code>. Broken JSON is an error with its place. It is never repaired.</p>
 <p>Experimental: Blood is pre-alpha and may break this.</p>
+</div>
 </div>
 <script>
 {
@@ -101,6 +111,92 @@ const pretty=s=>{
   return out;
 };
 let input,lines,at=0,timer=0,on=true;
+
+// The pictures. `pour` tells the vial how full it is and lets a drop fall.
+const still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const fitted=c=>{
+  const d=Math.min(devicePixelRatio||1,2),w=c.clientWidth,h=c.clientHeight;
+  if(c.width!==Math.round(w*d)||c.height!==Math.round(h*d)){c.width=Math.round(w*d);c.height=Math.round(h*d)}
+  const g=c.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);return [g,w,h];
+};
+// One red cell, drawn once and stamped many times.
+const cell=document.createElement('canvas');cell.width=cell.height=160;
+{
+  const g=cell.getContext('2d');
+  const a=g.createRadialGradient(66,56,8,80,80,78);
+  a.addColorStop(0,'#7a0a18');a.addColorStop(.34,'#8f0d1f');a.addColorStop(.62,'#dc2139');a.addColorStop(.86,'#a50f25');a.addColorStop(1,'#4a0610');
+  g.fillStyle=a;g.beginPath();g.arc(80,80,78,0,7);g.fill();
+  g.strokeStyle='#ff8c9a66';g.lineWidth=5;g.lineCap='round';g.beginPath();g.arc(80,80,64,3.5,4.9);g.stroke();
+}
+let seed=7;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
+const cells=Array.from({length:26},()=>({x:rnd(),y:rnd(),z:.25+rnd()*.75,a:rnd()*6,s:rnd()-.5})).sort((a,b)=>a.z-b.z);
+const drips=Array.from({length:22},(_,i)=>({x:(i+.2+rnd()*.6)/22,w:7+rnd()*13,l:14+rnd()**2*88,p:rnd()*6,s:.25+rnd()*.5}));
+const drawBlood=t=>{
+  const [g,w,h]=fitted($('blood'));
+  for(const c of cells){
+    const r=16+c.z*c.z*64, span=w+r*4, x=((c.x*span+t*(6+c.z*20))%span)-r*2, y=60+c.y*(h-170)+Math.sin(t*.4+c.a)*12;
+    g.save();g.globalAlpha=.1+c.z*.42;g.translate(x,y);g.rotate(c.a+t*c.s*.3);g.scale(1,.55+.4*Math.abs(Math.cos(c.a+t*c.s*.5)));g.drawImage(cell,-r,-r,r*2,r*2);g.restore();
+  }
+  const fade=g.createLinearGradient(0,h-260,0,h);fade.addColorStop(0,'#0d020300');fade.addColorStop(1,'#0d0203');g.fillStyle=fade;g.fillRect(0,h-260,w,260);
+  const list=w<700?drips.filter((_,i)=>i%2):drips, top=20;
+  g.beginPath();g.moveTo(-9,-9);g.lineTo(-9,top);
+  for(const d of list){
+    const x=d.x*w,l=top+d.l*(.8+.2*Math.sin(t*d.s+d.p)),r=d.w/2;
+    g.lineTo(x-r-15,top);g.quadraticCurveTo(x-r,top,x-r,top+13);
+    g.lineTo(x-r*.8,l);g.bezierCurveTo(x-r*1.7,l+r*3.2,x+r*1.7,l+r*3.2,x+r*.8,l);
+    g.lineTo(x+r,top+13);g.quadraticCurveTo(x+r,top,x+r+15,top);
+  }
+  g.lineTo(w+9,top);g.lineTo(w+9,-9);g.closePath();
+  const f=g.createLinearGradient(0,0,0,130);f.addColorStop(0,'#6f0716');f.addColorStop(1,'#d0132d');g.fillStyle=f;g.fill();
+  g.strokeStyle='#ffc4cb99';g.lineWidth=2;g.lineCap='round';
+  for(const d of list){const l=top+d.l*(.8+.2*Math.sin(t*d.s+d.p));g.beginPath();g.moveTo(d.x*w-d.w*.2,Math.max(top+6,l-16));g.lineTo(d.x*w-d.w*.22,l+1);g.stroke()}
+};
+let goal=0,level=0,clot=0,bad=false,splash=0,fall=[],sparks=[];
+const pour=(full,err)=>{
+  if(full>goal&&!still&&fall.length<6)fall.push({y:0,v:0});
+  if(still||full<goal)level=full;
+  goal=full;bad=err;if(still)drawVial(0,0);
+};
+const drawVial=(t,dt)=>{
+  const [g,w,h]=fitted($('vial'));
+  const x=w/2,r=Math.min(38,w/5),a=46,b=h-8,inner=b-a-16;
+  level+=(goal-level)*Math.min(1,dt*3.5);clot+=((bad?1:0)-clot)*(still?1:Math.min(1,dt*2));splash*=Math.exp(-dt*2.2);
+  const top=b-4-inner*level;
+  // The nozzle, with a drop that is about to fall.
+  g.fillStyle='#d0132d';g.fillRect(x-5,0,10,16);g.beginPath();g.arc(x,16,7+(still?0:Math.sin(t*3)),0,7);g.fill();
+  for(const d of fall){
+    d.v+=900*dt;d.y+=d.v*dt;const y=20+d.y;
+    if(y>=top){d.gone=true;splash=1;for(let i=0;i<5;i++)sparks.push({x:0,y:top,vx:(Math.random()-.5)*110,vy:-60-Math.random()*110})}
+    g.fillStyle='#ef2740';g.beginPath();g.moveTo(x,y-14);g.quadraticCurveTo(x+7,y-2,x+6,y+2);g.arc(x,y+2,6,0,Math.PI);g.quadraticCurveTo(x-7,y-2,x,y-14);g.fill();
+  }
+  fall=fall.filter(d=>!d.gone);
+  const tube=()=>{g.beginPath();g.moveTo(x-r,a);g.lineTo(x-r,b-r);g.arc(x,b-r,r,Math.PI,0,true);g.lineTo(x+r,a)};
+  g.save();tube();g.closePath();g.fillStyle='#ffffff0d';g.fill();g.clip();
+  if(level>.002){
+    g.beginPath();g.moveTo(x-r,h);
+    for(let i=-r;i<=r;i+=3)g.lineTo(x+i,top+(Math.sin(i*.12+t*3)*1.6+Math.cos(i*.25-t*9)*7*splash)*(1-clot));
+    g.lineTo(x+r,h);g.closePath();
+    const f=g.createLinearGradient(x-r,0,x+r,0),k=(p,q)=>`rgb(${p.map((v,i)=>Math.round(v+(q[i]-v)*clot))})`;
+    f.addColorStop(0,k([120,8,24],[38,10,12]));f.addColorStop(.38,k([226,30,56],[82,24,24]));f.addColorStop(1,k([96,6,20],[28,7,9]));
+    g.fillStyle=f;g.fill();g.clip();
+    for(let i=0;i<9;i++){const c=cells[i*2],s=8+c.z*9,cy=b-((c.y*inner+t*9*(1-clot)*(.4+c.z))%Math.max(inner*level,1));g.globalAlpha=.55-clot*.3;g.save();g.translate(x+(c.x-.5)*r*1.5,cy);g.rotate(c.a+t*c.s);g.scale(1,.6);g.drawImage(cell,-s,-s,s*2,s*2);g.restore()}
+    g.globalAlpha=1;
+  }
+  g.restore();
+  for(const s of sparks){s.vy+=600*dt;s.x+=s.vx*dt;s.y+=s.vy*dt;g.fillStyle='#ff4a60';g.beginPath();g.arc(x+Math.max(-r+4,Math.min(r-4,s.x)),s.y,2.2,0,7);g.fill()}
+  sparks=sparks.filter(s=>s.y<b-inner*level+6);
+  tube();g.strokeStyle='#ffd9dc80';g.lineWidth=2.5;g.stroke();
+  g.beginPath();g.moveTo(x-r-7,a);g.lineTo(x+r+7,a);g.lineWidth=5;g.lineCap='round';g.strokeStyle='#ffe3e5b3';g.stroke();
+  g.beginPath();g.moveTo(x-r+10,a+18);g.lineTo(x-r+10,b-r-8);g.lineWidth=5;g.strokeStyle='#ffffff38';g.stroke();
+  g.lineWidth=1.5;g.strokeStyle='#ffe3e566';for(let i=1;i<10;i++){const y=b-4-inner*i/10;g.beginPath();g.moveTo(x+r-(i%5?9:16),y);g.lineTo(x+r-2,y);g.stroke()}
+};
+let before=0;
+const frame=ms=>{
+  const t=ms/1000,dt=Math.min(.05,t-before);before=t;
+  if(scrollY<760)drawBlood(t);
+  drawVial(t,dt);
+  if(!still)requestAnimationFrame(frame);
+};
 const el=(tag,t)=>{const e=document.createElement(tag);e.textContent=t;return e};
 const size=()=>+$('size').value;
 const docAt=n=>n>0&&lines.length?pretty(lines[Math.min(n,lines.length)-1].slice(1).split('\t')[0]):'';
@@ -111,7 +207,8 @@ const last=()=>Math.max(pieces(),lines.length);
 const draw=()=>{
   const got=Math.min(at*size(),input.length), part=new TextDecoder().decode(input.slice(0,got),{stream:true});
   const all=dec.decode(input);
-  $('text').replaceChildren(el('b',part),el('span',all.slice(part.length)));
+  const old=new TextDecoder().decode(input.slice(0,Math.min(Math.max(at-1,0)*size(),got)),{stream:true});
+  $('text').replaceChildren(part.slice(0,old.length),el('i',part.slice(old.length)),el('u',''),el('span',all.slice(part.length)));
   const now=docAt(at), was=docAt(at-1);
   let a=0,z=0;
   while(a<was.length&&a<now.length&&was[a]===now[a])a++;
@@ -121,7 +218,8 @@ const draw=()=>{
   try{JSON.parse(part)}catch(e){native='fails: '+e.message}
   $('native').replaceChildren(el('b','JSON.parse '),native);
   const err=errorAt(at), end=at>=last()&&!err;
-  $('state').className='say'+(err?' bad':'');
+  $('state').className='say'+(err?' bad':end?' good':'');
+  pour(input.length?got/input.length:0,!!err);
   $('state').textContent=err?'Error: '+err:end?'Complete: all '+input.length+' bytes read.':got+' of '+input.length+' bytes';
   $('play').textContent=on?'Pause':at>=stop()?'Replay':'Play';
 };
@@ -148,7 +246,9 @@ $('play').onclick=()=>{if(on){on=false;clearTimeout(timer);draw()}else{if(at>=st
 $('step').onclick=()=>{on=false;clearTimeout(timer);if(at<stop())at++;draw()};
 $('again').onclick=()=>load(true);
 $('which').onchange=$('size').oninput=$('own').oninput=()=>load(true);
-load(!matchMedia('(prefers-reduced-motion:reduce)').matches);
+load(!still);
+requestAnimationFrame(frame);
+if(still)addEventListener('resize',()=>frame(0));
 }
 </script>
 </body>
