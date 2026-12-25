@@ -1,0 +1,219 @@
+namespace json_stream
+
+/// The type of a JSON value.
+@derive(Copy, Eq, Show)
+pub enum Kind { Null, Bool, Number, String, Array, Object }
+
+/// One value of the document. Children are node ids, so a string can grow
+/// in place without walking a tree.
+priv struct Node {
+    kind: Kind
+    /// String content or number text.
+    text: str
+    flag: bool
+    kids: Vec<u64>
+    /// Keys of an object, same order and length as `kids`.
+    keys: Vec<str>
+}
+
+/// The document parsed so far, stored flat. Node 0 is the root.
+priv struct Doc {
+    nodes: Vec<Node>
+}
+
+/// A read-only view of one value in the snapshot.
+///
+/// It borrows the streamer, so read what you need before the next `feed`,
+/// `next_event` or `advance`.
+@derive(Copy)
+pub struct Value {
+    priv doc: view Doc
+    priv id: u64
+}
+
+/// The type of this value.
+pub fn Value.kind(v: Value) -> Kind {
+    v.doc.nodes[v.id].kind
+}
+
+/// The number of items of an array or members of an object so far. 0 for
+/// other values.
+pub fn Value.len(v: Value) -> u64 {
+    v.doc.nodes[v.id].kids.len()
+}
+
+/// The member of an object with this key. A key appears when its value
+/// starts. Looks at each key in turn.
+pub fn Value.get(v: Value, key: str) -> Option<Value> {
+    let n = v.doc.nodes[v.id]
+    if n.kind != .Object { return .None }
+    for i in 0..n.keys.len() {
+        if n.keys[i] == key { return .Some(Value { doc: v.doc, id: n.kids[i] }) }
+    }
+    .None
+}
+
+/// The item of an array at `index`, or the value of the member of an object
+/// at `index`, in the order they arrived.
+pub fn Value.item(v: Value, index: u64) -> Option<Value> {
+    let n = v.doc.nodes[v.id]
+    if index >= n.kids.len() { return .None }
+    .Some(Value { doc: v.doc, id: n.kids[index] })
+}
+
+/// The key of the member of an object at `index`, in the order the keys
+/// arrived. `.None` for other values. Walk an object with `len`, `key_at`
+/// and `item`.
+pub fn Value.key_at(v: Value, index: u64) -> Option<view str> {
+    let n = v.doc.nodes[v.id]
+    if index >= n.keys.len() { return .None }
+    .Some(n.keys[index])
+}
+
+/// The text of a string value. While the string is still arriving this is
+/// the part read so far. It never ends inside a character or an escape.
+pub fn Value.as_str(v: Value) -> Option<view str> {
+    let n = v.doc.nodes[v.id]
+    if n.kind == .String { .Some(n.text) } else { .None }
+}
+
+/// The exact source text of a number, like `-12.5e+3`.
+pub fn Value.as_number(v: Value) -> Option<view str> {
+    let n = v.doc.nodes[v.id]
+    if n.kind == .Number { .Some(n.text) } else { .None }
+}
+
+/// A number as `f64`. `.None` if it is not a number or does not fit.
+pub fn Value.as_f64(v: Value) -> Option<f64> {
+    let n = v.doc.nodes[v.id]
+    if n.kind != .Number { return .None }
+    let x = try { std.num.parse_f64(n.text)? } catch { std.Malformed { .. } => { return .None } }
+    // Larger than any f64 is not a value we can return.
+    if x - x != 0.0 { return .None }
+    .Some(x)
+}
+
+priv fn is_integer_text(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '.' || b == 'e' || b == 'E' { return false }
+    }
+    true
+}
+
+/// A number as `i64`. `.None` if it has a fraction or exponent, or does not
+/// fit.
+pub fn Value.as_i64(v: Value) -> Option<i64> {
+    let n = v.doc.nodes[v.id]
+    if n.kind != .Number || !is_integer_text(n.text) { return .None }
+    let x = try { std.num.parse_i64(n.text)? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => { return .None }
+    }
+    .Some(x)
+}
+
+/// A number as `u64`. `.None` if it is negative, has a fraction or exponent,
+/// or does not fit.
+pub fn Value.as_u64(v: Value) -> Option<u64> {
+    let n = v.doc.nodes[v.id]
+    if n.kind != .Number || !is_integer_text(n.text) { return .None }
+    let x = try { std.num.parse_u64(n.text)? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => { return .None }
+    }
+    .Some(x)
+}
+
+/// `true` or `false`.
+pub fn Value.as_bool(v: Value) -> Option<bool> {
+    let n = v.doc.nodes[v.id]
+    if n.kind == .Bool { .Some(n.flag) } else { .None }
+}
+
+/// True for `null`.
+pub fn Value.is_null(v: Value) -> bool {
+    v.doc.nodes[v.id].kind == .Null
+}
+
+priv fn hex_digit(n: u8) -> u8 {
+    if n < 10 { '0' + n } else { 'a' + (n - 10) }
+}
+
+priv fn push_json_string(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '"' {
+            out.push_str("\\\"")
+        } else if b == '\\' {
+            out.push_str("\\\\")
+        } else if b == 8 {
+            out.push_str("\\b")
+        } else if b == 12 {
+            out.push_str("\\f")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b < 32 {
+            out.push_str("\\u00")
+            out.push_byte(hex_digit(b >> 4))
+            out.push_byte(hex_digit(b & 15))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+}
+
+/// One open array or object while writing.
+@derive(Copy)
+priv struct Open { id: u64, next: u64 }
+
+/// The value as compact JSON text. An open string, array or object is
+/// written closed, so the text of a snapshot is always valid JSON.
+pub fn Value.to_json(v: Value) -> str {
+    let out = std.bytes.Bytes.new()
+    // An explicit stack: nesting depth is set by the caller's limits and
+    // must not be able to overflow the call stack.
+    let stack: Vec<Open> = []
+    let cur = v.id
+    let have = true
+    while have || stack.len() > 0 {
+        if have {
+            let n = v.doc.nodes[cur]
+            have = false
+            if n.kind == .Null {
+                out.push_str("null")
+            } else if n.kind == .Bool {
+                out.push_str(if n.flag { "true" } else { "false" })
+            } else if n.kind == .Number {
+                out.push_str(n.text)
+            } else if n.kind == .String {
+                push_json_string(mut out, n.text)
+            } else {
+                out.push_byte(if n.kind == .Array { '[' } else { '{' })
+                stack.push(Open { id: cur, next: 0 })
+            }
+        } else {
+            let last = stack.len() - 1
+            let top = stack[last]
+            let n = v.doc.nodes[top.id]
+            if top.next >= n.kids.len() {
+                out.push_byte(if n.kind == .Array { ']' } else { '}' })
+                stack.truncate(last)
+            } else {
+                if top.next > 0 { out.push_byte(',') }
+                if n.kind == .Object {
+                    push_json_string(mut out, n.keys[top.next])
+                    out.push_byte(':')
+                }
+                stack[last].next = top.next + 1
+                cur = n.kids[top.next]
+                have = true
+            }
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}

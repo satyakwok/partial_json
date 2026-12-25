@@ -1,0 +1,86 @@
+namespace json_stream
+
+/// Which limit was exceeded.
+@derive(Copy, Eq, Show)
+pub enum LimitKind {
+    InputBytes
+    Depth
+    StringBytes
+    KeyBytes
+    NumberBytes
+    ArrayItems
+    ObjectMembers
+    TotalNodes
+    TotalDecodedStringBytes
+}
+
+/// A short name for the limit, used in error messages.
+pub fn LimitKind.as_str(k: LimitKind) -> str {
+    match k {
+        .InputBytes => "input bytes",
+        .Depth => "nesting depth",
+        .StringBytes => "string bytes",
+        .KeyBytes => "key bytes",
+        .NumberBytes => "number bytes",
+        .ArrayItems => "array items",
+        .ObjectMembers => "object members",
+        .TotalNodes => "total nodes",
+        .TotalDecodedStringBytes => "total decoded string bytes",
+    }
+}
+
+/// What went wrong.
+@derive(Copy, Eq, Show)
+pub enum ErrorKind {
+    UnexpectedEof
+    UnexpectedByte
+    InvalidUtf8
+    InvalidEscape
+    InvalidUnicodeEscape
+    LoneSurrogate
+    UnescapedControlCharacter
+    InvalidNumber
+    DuplicateKey
+    TrailingData
+    LimitExceeded(LimitKind)
+    /// `feed` was called after `finish`.
+    FeedAfterFinish
+}
+
+/// An error with its place in the input.
+///
+/// `offset` counts bytes from 0 across all chunks. `line` and `column` start
+/// at 1, and `column` counts bytes. `path` is the value being read, like
+/// `$.a[1]`. It is `.None` only for `FeedAfterFinish`.
+@derive(Eq, Show)
+pub struct Error {
+    pub kind: ErrorKind
+    pub offset: u64
+    pub line: u64
+    pub column: u64
+    pub path: Option<str>
+}
+
+/// The error as one line of text.
+pub fn Error.message(e: Error) -> str {
+    let out = match e.kind {
+        .UnexpectedEof => "unexpected end of input",
+        .UnexpectedByte => "unexpected byte",
+        .InvalidUtf8 => "invalid UTF-8",
+        .InvalidEscape => "invalid escape sequence",
+        .InvalidUnicodeEscape => "invalid unicode escape",
+        .LoneSurrogate => "unpaired UTF-16 surrogate",
+        .UnescapedControlCharacter => "unescaped control character in string",
+        .InvalidNumber => "invalid number",
+        .DuplicateKey => "duplicate object key",
+        .TrailingData => "trailing data after JSON value",
+        .FeedAfterFinish => "input fed after finish",
+        .LimitExceeded(limit) => "limit exceeded: ${limit.as_str()}",
+    }
+    out.push(" at byte ${e.offset}, line ${e.line}, column ${e.column}")
+    if e.path is .Some(path) {
+        out.push(", path: ")
+        out.push(path)
+    }
+    out
+}

@@ -1,0 +1,9 @@
+/// `json_stream`: read JSON while it is still arriving, in chunks of any size.
+/// Pure Blood, no FFI, no unsafe, no dependencies.
+Package {
+    name: "json_stream"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    test_caps: [.Fs]
+}

@@ -1,0 +1,1063 @@
+namespace json_stream
+
+/// A place in the input.
+@derive(Copy)
+priv struct Pos { offset: u64, line: u64, column: u64 }
+
+/// The place `n` bytes further on the same line.
+priv fn Pos.ahead(p: Pos, n: u64) -> Pos {
+    Pos { offset: p.offset + n, line: p.line, column: p.column + n }
+}
+
+/// Why a scan stopped without an event.
+priv enum Stop {
+    /// The bytes ran out before `finish`.
+    Need
+    Fail(Error)
+}
+
+@derive(Copy, Eq)
+priv enum State {
+    ExpectValue
+    AfterArrOpen
+    AfterObjOpen
+    AfterObjComma
+    AfterKey
+    AfterObjValue
+    AfterArrValue
+    Done
+}
+
+/// The kind of token being read. Its data lives in flat fields of the
+/// streamer, so it can change in place between chunks.
+@derive(Copy, Eq)
+priv enum Tok { None, Literal, Number, Str }
+
+@derive(Copy, Eq)
+priv enum Esc {
+    None
+    /// After a `\`.
+    Backslash
+    /// Inside `\u`, reading four hex digits.
+    Hex
+    /// After a high surrogate escape, expecting `\`.
+    AfterHigh
+    /// After a high surrogate escape and `\`, expecting `u`.
+    AfterHighBackslash
+}
+
+@derive(Copy, Eq)
+priv enum Lit { True, False, Null }
+
+/// One open array or object.
+@derive(Copy)
+priv struct Frame {
+    is_obj: bool
+    /// Items so far, for an array.
+    items: u64
+    /// Its node in the snapshot.
+    node: u64
+}
+
+/// One step of the path to the value being read.
+priv struct Segment { is_key: bool, key: str, index: u64 }
+
+/// Objects with fewer keys than this check duplicates by looking at each key.
+const SMALL_KEYS: u64 = 32
+
+/// The keys of one open object, to reject duplicates.
+///
+/// New keys go to `small`. When it is full it is sorted and merged into
+/// `runs`, where run `i` is empty or sorted. Runs merge like a binary
+/// counter, so a lookup is a few binary searches whatever order the keys
+/// arrive in. No hashing, so chosen keys cannot slow it down.
+priv struct Keys {
+    small: Vec<str>
+    runs: Vec<Vec<str>>
+    count: u64
+}
+
+priv fn Keys.new() -> Keys {
+    Keys { small: [], runs: [], count: 0 }
+}
+
+priv fn run_has(run: Vec<str>, key: str) -> bool {
+    let lo: u64 = 0
+    let hi = run.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if run[mid] == key { return true }
+        if run[mid] < key { lo = mid + 1 } else { hi = mid }
+    }
+    false
+}
+
+priv fn merge_runs(move a: Vec<str>, move b: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() || j < b.len() {
+        let from_a = if j >= b.len() { true } else if i >= a.len() { false } else { a[i] < b[j] }
+        if from_a {
+            out.push(std.mem.take(mut a[i]))
+            i += 1
+        } else {
+            out.push(std.mem.take(mut b[j]))
+            j += 1
+        }
+    }
+    out
+}
+
+/// Adds `key`. Returns false if it is already there.
+priv fn Keys.insert(mut k: Keys, key: str) -> bool {
+    for i in 0..k.small.len() {
+        if k.small[i] == key { return false }
+    }
+    for r in 0..k.runs.len() {
+        if run_has(k.runs[r], key) { return false }
+    }
+    k.small.push(key.clone())
+    k.count += 1
+    if k.small.len() < SMALL_KEYS { return true }
+    let small = std.mem.take(mut k.small)
+    let carry: Vec<str> = []
+    for x in move small {
+        carry = merge_runs(move carry, [x])
+    }
+    let level: u64 = 0
+    while level < k.runs.len() && k.runs[level].len() > 0 {
+        let run = std.mem.take(mut k.runs[level])
+        carry = merge_runs(move run, move carry)
+        level += 1
+    }
+    if level < k.runs.len() {
+        k.runs[level] = carry
+    } else {
+        k.runs.push(carry)
+    }
+    true
+}
+
+priv fn sat_sub(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { 0 }
+}
+
+priv fn sat_add(a: u64, b: u64) -> u64 {
+    if a > std.u64.MAX - b { std.u64.MAX } else { a + b }
+}
+
+priv fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn is_number_byte(b: u8) -> bool {
+    is_digit(b) || b == '-' || b == '+' || b == '.' || b == 'e' || b == 'E'
+}
+
+/// Whether `b` may come next in `state`.
+priv fn expected(state: State, b: u8) -> bool {
+    let value_start = b == '"' || b == '{' || b == '[' || b == '-' || is_digit(b) || b == 't' || b == 'f' || b == 'n'
+    match state {
+        .ExpectValue => value_start,
+        .AfterArrOpen => value_start || b == ']',
+        .AfterObjOpen => b == '"' || b == '}',
+        .AfterObjComma => b == '"',
+        .AfterKey => b == ':',
+        .AfterObjValue => b == ',' || b == '}',
+        .AfterArrValue => b == ',' || b == ']',
+        .Done => false,
+    }
+}
+
+/// The JSON number grammar: `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`.
+priv fn is_valid_number(s: str) -> bool {
+    let n = s.len()
+    let i: u64 = 0
+    if i < n && s.byte(i) == '-' { i += 1 }
+    if i >= n { return false }
+    if s.byte(i) == '0' {
+        i += 1
+    } else if is_digit(s.byte(i)) {
+        while i < n && is_digit(s.byte(i)) { i += 1 }
+    } else {
+        return false
+    }
+    if i < n && s.byte(i) == '.' {
+        i += 1
+        let start = i
+        while i < n && is_digit(s.byte(i)) { i += 1 }
+        if i == start { return false }
+    }
+    if i < n && (s.byte(i) == 'e' || s.byte(i) == 'E') {
+        i += 1
+        if i < n && (s.byte(i) == '+' || s.byte(i) == '-') { i += 1 }
+        let start = i
+        while i < n && is_digit(s.byte(i)) { i += 1 }
+        if i == start { return false }
+    }
+    i == n
+}
+
+/// The value of a hex digit, or 16 if `b` is not one.
+priv fn hex_value(b: u8) -> u32 {
+    if b >= '0' && b <= '9' { return (b - '0').to_u32() }
+    if b >= 'a' && b <= 'f' { return (b - 'a').to_u32() + 10 }
+    if b >= 'A' && b <= 'F' { return (b - 'A').to_u32() + 10 }
+    16
+}
+
+priv fn is_cont(b: u8) -> bool {
+    b >= 0x80 && b <= 0xBF
+}
+
+/// The UTF-8 sequence that starts at `d[at]`, looking no further than `end`.
+const UTF8_INVALID: u64 = 0
+/// The sequence is valid so far but `end` cuts it short.
+const UTF8_CUT: u64 = 5
+
+/// Returns the length 1 to 4 of a valid character, `UTF8_INVALID`, or
+/// `UTF8_CUT`. Needs `at < end <= d.len()`.
+priv fn utf8_class(d: [u8], at: u64, end: u64) -> u64 {
+    let b0 = d[at]
+    if b0 < 0x80 { return 1 }
+    if b0 < 0xC2 || b0 > 0xF4 { return UTF8_INVALID }
+    if at + 1 >= end { return UTF8_CUT }
+    let b1 = d[at + 1]
+    if b0 < 0xE0 {
+        return if is_cont(b1) { 2 } else { UTF8_INVALID }
+    }
+    // The second byte has a narrower range after E0, ED, F0 and F4: this
+    // refuses overlong forms, surrogates and values past U+10FFFF.
+    let lo: u8 = if b0 == 0xE0 { 0xA0 } else if b0 == 0xF0 { 0x90 } else { 0x80 }
+    let hi: u8 = if b0 == 0xED { 0x9F } else if b0 == 0xF4 { 0x8F } else { 0xBF }
+    if b1 < lo || b1 > hi { return UTF8_INVALID }
+    if at + 2 >= end { return UTF8_CUT }
+    if !is_cont(d[at + 2]) { return UTF8_INVALID }
+    if b0 < 0xF0 { return 3 }
+    if at + 3 >= end { return UTF8_CUT }
+    if !is_cont(d[at + 3]) { return UTF8_INVALID }
+    4
+}
+
+priv fn scalar_len(c: u32) -> u64 {
+    if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+}
+
+/// A strict JSON parser that takes its input in chunks.
+///
+/// Feed bytes with `feed` as they arrive, in any split, and pull events with
+/// `next_event`. When the input ends, call `finish` and pull the remaining
+/// events. Built with `with_snapshot`, the streamer also keeps the document
+/// parsed so far, readable at any time with `snapshot`.
+///
+/// `feed` only stores the bytes. `next_event` and `advance` parse them. Each
+/// byte is looked at a bounded number of times, whatever the chunk sizes.
+///
+/// Before `finish`, running out of input is not an error: the streamer
+/// returns `NeedMoreData`. It also returns `NeedMoreData` after a complete
+/// document until `finish`, because a later byte could still be trailing
+/// data.
+///
+/// Once a method fails, every later call to `feed`, `finish`, `next_event`
+/// and `advance` fails with the same error.
+///
+/// Parsed bytes are dropped by the next `feed`. Bytes past
+/// `max_input_bytes` are not kept.
+pub struct Streamer {
+    priv limits: Limits
+    /// Bytes fed and not yet parsed start at `buf[pos]`.
+    priv buf: std.bytes.Bytes
+    priv pos: u64
+    /// Input offset of `buf[0]`.
+    priv base: u64
+    /// Bytes stored so far, at most `max_input_bytes`.
+    priv stored: u64
+    /// Whether the first byte past `max_input_bytes` was stored. It may be
+    /// looked at, never parsed.
+    priv over_stored: bool
+    /// Bytes passed to `feed`, including dropped ones.
+    priv fed: u64
+    /// Newlines in the dropped bytes, and bytes after the last of them.
+    priv dropped_newlines: u64
+    priv dropped_tail: u64
+    priv finished: bool
+    /// Line and column of `buf[pos]`.
+    priv line: u64
+    priv column: u64
+    priv state: State
+    priv tok: Tok
+    priv tok_start: Pos
+    priv tok_key: bool
+    /// Decoded bytes of the string so far.
+    priv tok_decoded: u64
+    priv tok_text: str
+    /// Snapshot node of the string value being read.
+    priv tok_node: u64
+    priv esc: Esc
+    priv esc_digits: u64
+    priv esc_value: u32
+    /// The high surrogate the current escape must complete.
+    priv esc_has_high: bool
+    priv esc_high: u32
+    priv lit: Lit
+    priv lit_matched: u64
+    /// The checks at the start of the next value have run.
+    priv value_begun: bool
+    priv frames: Vec<Frame>
+    /// The keys of each open object.
+    priv keys: Vec<Keys>
+    priv path: Vec<Segment>
+    /// The key whose value has not started yet.
+    priv pending_key: str
+    priv nodes: u64
+    priv decoded_string_bytes: u64
+    priv keep: bool
+    priv doc: Doc
+    priv failed: Option<Error>
+    /// Bytes looked at, for the linear time test.
+    priv inspected: u64
+}
+
+/// A streamer that returns events.
+pub fn Streamer.new(limits: Limits) -> Streamer {
+    Streamer {
+        limits,
+        buf: std.bytes.Bytes.new(),
+        pos: 0,
+        base: 0,
+        stored: 0,
+        over_stored: false,
+        fed: 0,
+        dropped_newlines: 0,
+        dropped_tail: 0,
+        finished: false,
+        line: 1,
+        column: 1,
+        state: .ExpectValue,
+        tok: .None,
+        tok_start: Pos { offset: 0, line: 1, column: 1 },
+        tok_key: false,
+        tok_decoded: 0,
+        tok_text: "",
+        tok_node: 0,
+        esc: .None,
+        esc_digits: 0,
+        esc_value: 0,
+        esc_has_high: false,
+        esc_high: 0,
+        lit: .Null,
+        lit_matched: 0,
+        value_begun: false,
+        frames: [],
+        keys: [],
+        path: [],
+        pending_key: "",
+        nodes: 0,
+        decoded_string_bytes: 0,
+        keep: false,
+        doc: Doc { nodes: [] },
+        failed: .None,
+        inspected: 0,
+    }
+}
+
+/// A streamer that returns events and also keeps the document parsed so
+/// far, readable with `snapshot`.
+pub fn Streamer.with_snapshot(limits: Limits) -> Streamer {
+    let s = Streamer.new(limits)
+    s.keep = true
+    s
+}
+
+/// Appends `chunk` to the input. Chunks may split the input anywhere, also
+/// inside a token or a UTF-8 character, and may be empty.
+///
+/// Only stores the bytes. Bytes past `max_input_bytes` are dropped, and the
+/// parse reports `LimitExceeded(InputBytes)` when it reaches them.
+///
+/// Fails with the error the streamer already failed with, or with
+/// `FeedAfterFinish` if `finish` was called.
+pub fn Streamer.feed(mut s: Streamer, chunk: [u8]) -> () fails { Error } {
+    if s.failed is .Some(e) { fail e.clone() }
+    if s.finished {
+        let err = s.feed_after_finish()
+        s.failed = .Some(err.clone())
+        fail err
+    }
+    s.compact()
+    let room = sat_sub(s.limits.max_input_bytes, s.stored)
+    let kept = min_u64(room, chunk.len())
+    s.buf.push_bytes(chunk[0..kept])
+    s.stored += kept
+    let rest = kept
+    if rest < chunk.len() && !s.over_stored {
+        s.buf.push_byte(chunk[rest])
+        s.over_stored = true
+        rest += 1
+    }
+    // Dropped bytes still move the line and column `FeedAfterFinish` reports.
+    for i in rest..chunk.len() {
+        if chunk[i] == '\n' {
+            s.dropped_newlines += 1
+            s.dropped_tail = 0
+        } else {
+            s.dropped_tail += 1
+        }
+    }
+    s.fed = sat_add(s.fed, chunk.len())
+}
+
+/// Declares the end of the input. Calling it again does nothing.
+///
+/// After `finish`, `next_event` never returns `NeedMoreData`: a document
+/// that is not complete is an `UnexpectedEof` error.
+///
+/// Fails with the error the streamer already failed with.
+pub fn Streamer.finish(mut s: Streamer) -> () fails { Error } {
+    if s.failed is .Some(e) { fail e.clone() }
+    s.finished = true
+}
+
+/// Returns the next event, or `NeedMoreData` if the bytes fed so far end
+/// before it.
+///
+/// Whitespace, `,` and `:` give no event. An event is returned only once it
+/// is final: a number needs the byte after it, or `finish`.
+///
+/// Fails for invalid JSON or an exceeded limit. The error is kept and
+/// returned by every later call.
+pub fn Streamer.next_event(mut s: Streamer) -> Event fails { Error } {
+    if s.failed is .Some(e) { fail e.clone() }
+    try { s.scan()? } catch {
+        Stop.Need => Event.NeedMoreData,
+        Stop.Fail(err) => {
+            s.failed = .Some(err.clone())
+            fail err
+        }
+    }
+}
+
+/// Parses all the bytes fed so far without returning their events, and
+/// updates the snapshot. Returns `NeedMoreData`, or `Eof` once the document
+/// is complete and finished.
+///
+/// Use it with `with_snapshot` when only the document is wanted.
+///
+/// Fails like `next_event`.
+pub fn Streamer.advance(mut s: Streamer) -> Event fails { Error } {
+    if s.failed is .Some(e) { fail e.clone() }
+    loop {
+        let event = try { s.scan()? } catch {
+            Stop.Need => { return .NeedMoreData },
+            Stop.Fail(err) => {
+                s.failed = .Some(err.clone())
+                fail err
+            }
+        }
+        if event is .Eof { return .Eof }
+    }
+}
+
+/// The document parsed so far, if the streamer was built with
+/// `with_snapshot` and the root value has started.
+///
+/// The snapshot changes only in `next_event` and `advance`:
+///
+/// - arrays and objects appear at their opening bracket and grow as their
+///   members do;
+/// - a key appears when its value starts;
+/// - a string appears at its opening quote and grows as it is parsed. An
+///   escape or a UTF-8 character that is not complete yet is held back;
+/// - a number, `true`, `false` or `null` appears only when it is complete
+///   (`12` may still become `123`).
+///
+/// After an error the snapshot stays as it was.
+pub fn Streamer.snapshot(s: Streamer) -> Option<Value> {
+    if s.doc.nodes.len() == 0 { return .None }
+    .Some(Value { doc: s.doc, id: 0 })
+}
+
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+
+/// Drops parsed bytes. Moves the unparsed ones only when the parsed part is
+/// at least as long, so each byte is moved a bounded number of times.
+priv fn Streamer.compact(mut s: Streamer) {
+    let len = s.buf.len()
+    if s.pos == 0 { return }
+    if s.pos >= len {
+        s.buf.clear()
+    } else if s.pos >= len - s.pos {
+        s.buf.consume(s.pos)
+    } else {
+        return
+    }
+    s.base += s.pos
+    s.pos = 0
+}
+
+priv fn Streamer.here(s: Streamer) -> Pos {
+    Pos { offset: s.base + s.pos, line: s.line, column: s.column }
+}
+
+/// Index in `buf` of the first byte past `max_input_bytes`.
+priv fn Streamer.limit_index(s: Streamer) -> u64 {
+    sat_sub(s.limits.max_input_bytes, s.base)
+}
+
+/// Whether a byte is there to look at.
+priv fn Streamer.has_byte(mut s: Streamer) -> bool {
+    s.inspected += 1
+    s.pos < s.buf.len()
+}
+
+/// Consumes `n` bytes that are not newlines.
+priv fn Streamer.consume(mut s: Streamer, n: u64) -> () fails { Stop } {
+    let here = s.here()
+    let end = s.pos + n
+    let limit = s.limit_index()
+    if end > limit {
+        fail s.input_bytes(here.ahead(sat_sub(limit, s.pos)))
+    }
+    s.pos = end
+    s.column += n
+}
+
+priv fn Streamer.skip_ws(mut s: Streamer) -> () fails { Stop } {
+    while s.has_byte() {
+        let b = s.buf.byte(s.pos)
+        if !is_ws(b) { return }
+        if s.pos >= s.limit_index() {
+            fail s.input_bytes(s.here())
+        }
+        s.pos += 1
+        if b == '\n' {
+            s.line += 1
+            s.column = 1
+        } else {
+            s.column += 1
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+priv fn Streamer.path_text(s: Streamer) -> str {
+    let out = "$"
+    for seg in s.path {
+        if seg.is_key {
+            out.push(".")
+            out.push(seg.key)
+        } else {
+            out.push("[${seg.index}]")
+        }
+    }
+    out
+}
+
+priv fn Streamer.err_at(s: Streamer, kind: ErrorKind, at: Pos) -> Stop {
+    Stop.Fail(Error { kind, offset: at.offset, line: at.line, column: at.column, path: .Some(s.path_text()) })
+}
+
+priv fn Streamer.limit(s: Streamer, kind: LimitKind, at: Pos) -> Stop {
+    s.err_at(.LimitExceeded(kind), at)
+}
+
+/// An error about the input as a whole, not about one value: root path.
+priv fn wall(kind: ErrorKind, at: Pos) -> Stop {
+    Stop.Fail(Error { kind, offset: at.offset, line: at.line, column: at.column, path: .Some("$") })
+}
+
+priv fn Streamer.input_bytes(s: Streamer, at: Pos) -> Stop {
+    wall(.LimitExceeded(.InputBytes), at)
+}
+
+/// A broken invariant. Reported as an error, never as a trap.
+priv fn Streamer.broken(s: Streamer) -> Stop {
+    s.err_at(.UnexpectedByte, s.here())
+}
+
+priv fn Streamer.eof_or_need(s: Streamer, kind: ErrorKind) -> Stop {
+    if s.finished { s.err_at(kind, s.here()) } else { Stop.Need }
+}
+
+/// The byte at the current position is not allowed here. Reports `kind`,
+/// unless the byte is past `max_input_bytes`, is not valid UTF-8, or starts
+/// a byte-order mark at offset 0: those are reported as what they are.
+priv fn Streamer.blame(mut s: Streamer, kind: ErrorKind) -> Stop {
+    let here = s.here()
+    let limit = s.limit_index()
+    if s.pos >= limit { return s.input_bytes(here) }
+    let len = s.buf.len()
+    if s.pos >= len { return s.broken() }
+    let lead = s.buf.byte(s.pos)
+    if lead < 0x80 { return s.err_at(kind, here) }
+    let end = min_u64(min_u64(len, limit), s.pos + 4)
+    s.inspected += end - s.pos
+    let class = utf8_class(s.buf.view_of(), s.pos, end)
+    if class == UTF8_CUT {
+        if end < len { return s.input_bytes(here.ahead(limit - s.pos)) }
+        if !s.finished { return Stop.Need }
+        return wall(.InvalidUtf8, here)
+    }
+    if class == UTF8_INVALID { return wall(.InvalidUtf8, here) }
+    let bom = here.offset == 0 && class == 3 && lead == 0xEF && s.buf.byte(s.pos + 1) == 0xBB && s.buf.byte(s.pos + 2) == 0xBF
+    if bom { return wall(.InvalidUtf8, here) }
+    s.err_at(kind, here)
+}
+
+priv fn Streamer.feed_after_finish(s: Streamer) -> Error {
+    let line = s.line
+    let column = s.column
+    for i in s.pos..s.buf.len() {
+        if s.buf.byte(i) == '\n' {
+            line += 1
+            column = 1
+        } else {
+            column += 1
+        }
+    }
+    if s.dropped_newlines > 0 {
+        line += s.dropped_newlines
+        column = s.dropped_tail + 1
+    } else {
+        column += s.dropped_tail
+    }
+    Error { kind: .FeedAfterFinish, offset: s.fed, line, column, path: .None }
+}
+
+// ---------------------------------------------------------------------------
+// Structure
+// ---------------------------------------------------------------------------
+
+/// The next event, `Stop.Need`, or an error.
+priv fn Streamer.scan(mut s: Streamer) -> Event fails { Stop } {
+    if s.tok != .None { return s.resume_token()? }
+    loop {
+        s.skip_ws()?
+        let has = s.has_byte()
+        if !has && !s.finished { fail Stop.Need }
+        let byte: u8 = if has { s.buf.byte(s.pos) } else { 0 }
+        // A value is counted before its first byte is looked at.
+        if !s.value_begun && s.at_value_start(has, byte) {
+            s.begin_value()?
+            s.value_begun = true
+        }
+        if !has {
+            if s.state == .Done { return .Eof }
+            fail s.err_at(.UnexpectedEof, s.here())
+        }
+        if !expected(s.state, byte) {
+            let kind: ErrorKind = if s.state == .Done { .TrailingData } else { .UnexpectedByte }
+            fail s.blame(kind)
+        }
+        if s.state == .AfterObjValue && byte == ',' {
+            s.consume(1)?
+            s.state = .AfterObjComma
+        } else if (s.state == .AfterArrValue && byte == ',') || (s.state == .AfterKey && byte == ':') {
+            s.consume(1)?
+            s.state = .ExpectValue
+        } else {
+            s.value_begun = false
+            return s.on_byte(byte)?
+        }
+    }
+}
+
+/// True when the next byte starts a value.
+priv fn Streamer.at_value_start(s: Streamer, has: bool, byte: u8) -> bool {
+    if s.state == .ExpectValue { return true }
+    if s.state == .AfterArrOpen { return !(has && byte == ']') }
+    false
+}
+
+/// The checks at the first byte of a value, in this order: array item
+/// limit, path segment, node limit.
+priv fn Streamer.begin_value(mut s: Streamer) -> () fails { Stop } {
+    let here = s.here()
+    let depth = s.frames.len()
+    if depth > 0 {
+        let frame = s.frames[depth - 1]
+        if frame.is_obj {
+            let key = std.mem.take(mut s.pending_key)
+            s.path.push(Segment { is_key: true, key, index: 0 })
+        } else {
+            if frame.items >= s.limits.max_array_items {
+                fail s.limit(.ArrayItems, here)
+            }
+            s.path.push(Segment { is_key: false, key: "", index: frame.items })
+        }
+    }
+    s.nodes += 1
+    if s.nodes > s.limits.max_total_nodes {
+        fail s.limit(.TotalNodes, here)
+    }
+    if depth > 0 && !s.frames[depth - 1].is_obj {
+        s.frames[depth - 1].items += 1
+    }
+}
+
+/// After a value: leave its path segment. The parent decides what may
+/// follow.
+priv fn Streamer.finish_value(mut s: Streamer) {
+    let segments = s.path.len()
+    if segments > 0 { s.path.truncate(segments - 1) }
+    let depth = s.frames.len()
+    s.state = if depth == 0 {
+        State.Done
+    } else if s.frames[depth - 1].is_obj {
+        State.AfterObjValue
+    } else {
+        State.AfterArrValue
+    }
+}
+
+priv fn Streamer.on_byte(mut s: Streamer, byte: u8) -> Event fails { Stop } {
+    let here = s.here()
+    if byte == '[' || byte == '{' {
+        if s.frames.len() >= s.limits.max_depth {
+            fail s.limit(.Depth, here)
+        }
+        s.consume(1)?
+        let is_obj = byte == '{'
+        let node = s.insert(if is_obj { Kind.Object } else { Kind.Array }, "", false)
+        s.frames.push(Frame { is_obj, items: 0, node })
+        if is_obj {
+            s.keys.push(Keys.new())
+            s.state = .AfterObjOpen
+            return .ObjectStart(here.offset)
+        }
+        s.state = .AfterArrOpen
+        return .ArrayStart(here.offset)
+    }
+    if byte == ']' || byte == '}' {
+        s.consume(1)?
+        let depth = s.frames.len()
+        if depth > 0 { s.frames.truncate(depth - 1) }
+        if byte == '}' {
+            let open = s.keys.len()
+            if open > 0 { s.keys.truncate(open - 1) }
+            s.finish_value()
+            return .ObjectEnd(here.offset)
+        }
+        s.finish_value()
+        return .ArrayEnd(here.offset)
+    }
+    if byte == '"' {
+        let key = s.state == .AfterObjOpen || s.state == .AfterObjComma
+        s.consume(1)?
+        s.tok_node = if key { 0 } else { s.insert(.String, "", false) }
+        s.tok = .Str
+        s.tok_start = here
+        s.tok_key = key
+        s.tok_decoded = 0
+        s.tok_text = ""
+        s.esc = .None
+        return s.resume_token()?
+    }
+    if byte == 't' || byte == 'f' || byte == 'n' {
+        s.lit = if byte == 't' { Lit.True } else if byte == 'f' { Lit.False } else { Lit.Null }
+        s.lit_matched = 0
+        s.tok = .Literal
+        return s.resume_token()?
+    }
+    if byte == '-' || is_digit(byte) {
+        s.tok = .Number
+        s.tok_start = here
+        s.tok_text = ""
+        return s.resume_token()?
+    }
+    fail s.blame(.UnexpectedByte)
+}
+
+// ---------------------------------------------------------------------------
+// Tokens
+// ---------------------------------------------------------------------------
+
+/// Continues the token in progress. It stays in place if the bytes run out.
+priv fn Streamer.resume_token(mut s: Streamer) -> Event fails { Stop } {
+    match s.tok {
+        .None => { fail s.broken() },
+        .Literal => s.literal()?,
+        .Number => s.number()?,
+        .Str => s.string()?,
+    }
+}
+
+priv fn Streamer.literal(mut s: Streamer) -> Event fails { Stop } {
+    let word = match s.lit {
+        .True => "true",
+        .False => "false",
+        .Null => "null",
+    }
+    while s.lit_matched < word.len() {
+        if !s.has_byte() { fail s.eof_or_need(.UnexpectedEof) }
+        if s.buf.byte(s.pos) != word.byte(s.lit_matched) {
+            fail s.blame(.UnexpectedByte)
+        }
+        s.consume(1)?
+        s.lit_matched += 1
+    }
+    s.tok = .None
+    s.finish_value_after_insert(if s.lit == .Null { Kind.Null } else { Kind.Bool }, "", s.lit == .True)
+    match s.lit {
+        .True => Event.Bool(true),
+        .False => Event.Bool(false),
+        .Null => Event.Null,
+    }
+}
+
+priv fn Streamer.finish_value_after_insert(mut s: Streamer, kind: Kind, text: str, flag: bool) {
+    let _ = s.insert(kind, text, flag)
+    s.finish_value()
+}
+
+priv fn Streamer.number(mut s: Streamer) -> Event fails { Stop } {
+    loop {
+        if !s.has_byte() {
+            if s.finished { break }
+            fail Stop.Need
+        }
+        let b = s.buf.byte(s.pos)
+        if !is_number_byte(b) { break }
+        if s.tok_text.len() >= s.limits.max_number_bytes {
+            fail s.limit(.NumberBytes, s.tok_start)
+        }
+        s.consume(1)?
+        std.text.push_scalar(mut s.tok_text, b.to_u32())
+    }
+    if !is_valid_number(s.tok_text) {
+        fail s.err_at(.InvalidNumber, s.tok_start)
+    }
+    let text = std.mem.take(mut s.tok_text)
+    s.tok = .None
+    s.finish_value_after_insert(.Number, text, false)
+    .Number(text)
+}
+
+priv fn Streamer.string(mut s: Streamer) -> Event fails { Stop } {
+    let key = s.tok_key
+    let max = if key { s.limits.max_key_bytes } else { s.limits.max_string_bytes }
+    let kind: LimitKind = if key { .KeyBytes } else { .StringBytes }
+    loop {
+        if s.esc == .None {
+            if s.plain_run(max, kind)? {
+                return s.end_string()?
+            }
+            s.esc = .Backslash
+        } else if s.esc == .Backslash {
+            if !s.has_byte() { fail s.eof_or_need(.UnexpectedEof) }
+            let b = s.buf.byte(s.pos)
+            if b == 'u' {
+                s.consume(1)?
+                s.esc = .Hex
+                s.esc_digits = 0
+                s.esc_value = 0
+                s.esc_has_high = false
+            } else {
+                let c: u32 = if b == '"' { 0x22 } else if b == '\\' { 0x5C } else if b == '/' { 0x2F } else if b == 'b' { 0x08 } else if b == 'f' { 0x0C } else if b == 'n' { 0x0A } else if b == 'r' { 0x0D } else if b == 't' { 0x09 } else { 0 }
+                if c == 0 { fail s.blame(.InvalidEscape) }
+                s.consume(1)?
+                s.esc = .None
+                s.append_char(c, max, kind)?
+            }
+        } else if s.esc == .Hex {
+            if !s.has_byte() { fail s.eof_or_need(.UnexpectedEof) }
+            let digit = hex_value(s.buf.byte(s.pos))
+            if digit > 15 { fail s.blame(.InvalidUnicodeEscape) }
+            s.consume(1)?
+            s.esc_value = s.esc_value * 16 + digit
+            s.esc_digits += 1
+            if s.esc_digits == 4 {
+                let value = s.esc_value
+                let is_high = value >= 0xD800 && value <= 0xDBFF
+                let is_low = value >= 0xDC00 && value <= 0xDFFF
+                if s.esc_has_high {
+                    if !is_low { fail s.err_at(.LoneSurrogate, s.here()) }
+                    let scalar = 0x10000 + (s.esc_high - 0xD800) * 0x400 + (value - 0xDC00)
+                    s.esc = .None
+                    s.append_char(scalar, max, kind)?
+                } else if is_high {
+                    s.esc = .AfterHigh
+                    s.esc_high = value
+                } else if is_low {
+                    fail s.err_at(.LoneSurrogate, s.here())
+                } else {
+                    s.esc = .None
+                    s.append_char(value, max, kind)?
+                }
+            }
+        } else if s.esc == .AfterHigh {
+            if !s.has_byte() { fail s.eof_or_need(.LoneSurrogate) }
+            if s.buf.byte(s.pos) != '\\' { fail s.blame(.LoneSurrogate) }
+            s.consume(1)?
+            s.esc = .AfterHighBackslash
+        } else {
+            if !s.has_byte() { fail s.eof_or_need(.LoneSurrogate) }
+            if s.buf.byte(s.pos) != 'u' { fail s.blame(.LoneSurrogate) }
+            s.consume(1)?
+            s.esc = .Hex
+            s.esc_digits = 0
+            s.esc_value = 0
+            s.esc_has_high = true
+        }
+    }
+}
+
+/// Reads plain text up to the next quote, backslash or control byte.
+/// Returns true at the closing quote (consumed) and false at a backslash
+/// (consumed).
+priv fn Streamer.plain_run(mut s: Streamer, max: u64, kind: LimitKind) -> bool fails { Stop } {
+    let here = s.here()
+    let len = s.buf.len()
+    let limit = s.limit_index()
+    let end = min_u64(len, limit)
+    let start = s.pos
+    // One pass: find where the run stops and check its UTF-8 on the way.
+    // `bad` is 0 for a clean run, 1 for an invalid sequence, 2 for a
+    // sequence cut by `end`.
+    let i = start
+    let bad: u64 = 0
+    let special = false
+    let d = s.buf.view_of()
+    while i < end {
+        let b = d[i]
+        if b == '"' || b == '\\' || b < 0x20 {
+            special = true
+            break
+        }
+        if b < 0x80 {
+            i += 1
+        } else {
+            let class = utf8_class(d, i, end)
+            if class == UTF8_INVALID {
+                bad = 1
+                break
+            }
+            if class == UTF8_CUT {
+                bad = 2
+                break
+            }
+            i += class
+        }
+    }
+    let valid = i - start
+    s.inspected += valid + 4
+
+    // Report the limit after the character that holds the first byte over it.
+    let room = sat_sub(max, s.tok_decoded)
+    if valid > room {
+        let k = start + room + 1
+        let tail: u64 = 0
+        while k < i && is_cont(d[k]) {
+            tail += 1
+            k += 1
+        }
+        fail s.limit(kind, here.ahead(room + 1 + tail))
+    }
+    if valid > 0 {
+        let part = d[start..i]
+        let pushed = try { std.text.push_utf8(mut s.tok_text, part)?; true } catch { std.Malformed { .. } => false }
+        if !pushed { fail s.broken() }
+        if s.keep && !s.tok_key {
+            let node = s.tok_node
+            let ok = try { std.text.push_utf8(mut s.doc.nodes[node].text, part)?; true } catch { std.Malformed { .. } => false }
+            if !ok { fail s.broken() }
+        }
+        s.tok_decoded += valid
+        s.consume(valid)?
+    }
+
+    if bad == 1 { fail wall(.InvalidUtf8, s.here()) }
+    if bad == 2 {
+        if end < len { fail s.input_bytes(s.here().ahead(limit - s.pos)) }
+        if s.finished { fail wall(.InvalidUtf8, s.here()) }
+        fail Stop.Need
+    }
+    if !special {
+        if end < len { fail s.input_bytes(s.here()) }
+        fail s.eof_or_need(.UnexpectedEof)
+    }
+    let b = s.buf.byte(s.pos)
+    if b == '"' {
+        s.consume(1)?
+        return true
+    }
+    if b == '\\' {
+        s.consume(1)?
+        return false
+    }
+    fail s.err_at(.UnescapedControlCharacter, s.here())
+}
+
+priv fn Streamer.append_char(mut s: Streamer, c: u32, max: u64, kind: LimitKind) -> () fails { Stop } {
+    std.text.push_scalar(mut s.tok_text, c)
+    if s.keep && !s.tok_key {
+        std.text.push_scalar(mut s.doc.nodes[s.tok_node].text, c)
+    }
+    s.tok_decoded += scalar_len(c)
+    if s.tok_decoded > max {
+        fail s.limit(kind, s.here())
+    }
+}
+
+/// After the closing quote of a key or string value.
+priv fn Streamer.end_string(mut s: Streamer) -> Event fails { Stop } {
+    let here = s.here()
+    s.decoded_string_bytes += s.tok_decoded
+    if s.decoded_string_bytes > s.limits.max_total_decoded_string_bytes {
+        fail s.limit(.TotalDecodedStringBytes, here)
+    }
+    let text = std.mem.take(mut s.tok_text)
+    if !s.tok_key {
+        s.tok = .None
+        s.finish_value()
+        return .String(text)
+    }
+    let open = s.keys.len()
+    if open == 0 { fail s.broken() }
+    if !s.keys[open - 1].insert(text) {
+        fail s.err_at(.DuplicateKey, s.tok_start)
+    }
+    if s.keys[open - 1].count > s.limits.max_object_members {
+        fail s.limit(.ObjectMembers, here)
+    }
+    s.pending_key = text.clone()
+    s.state = .AfterKey
+    s.tok = .None
+    .Key(text)
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot
+// ---------------------------------------------------------------------------
+
+/// Adds a value that starts now to the innermost open container, or makes
+/// it the root. Returns its node id. Does nothing without a snapshot.
+priv fn Streamer.insert(mut s: Streamer, kind: Kind, text: str, flag: bool) -> u64 {
+    if !s.keep { return 0 }
+    let id = s.doc.nodes.len()
+    s.doc.nodes.push(Node { kind, text: text.clone(), flag, kids: [], keys: [] })
+    let depth = s.frames.len()
+    if depth == 0 { return id }
+    let frame = s.frames[depth - 1]
+    if frame.is_obj {
+        let segments = s.path.len()
+        let key = if segments > 0 { s.path[segments - 1].key.clone() } else { "" }
+        s.doc.nodes[frame.node].keys.push(key)
+    }
+    s.doc.nodes[frame.node].kids.push(id)
+    id
+}

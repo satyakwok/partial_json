@@ -1,0 +1,80 @@
+namespace json_stream
+
+/// Limits checked while parsing. They bound counts and decoded byte lengths,
+/// not exact heap use.
+///
+/// Start from `Limits.new()`, `Limits.conservative()` or `Limits.permissive()`
+/// and change single fields: `Limits { max_depth: 8, ..Limits.new() }`.
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    /// Size of the whole input, in bytes.
+    pub max_input_bytes: u64
+    /// Nesting depth of arrays and objects.
+    pub max_depth: u64
+    /// Decoded size of one string value, in bytes.
+    pub max_string_bytes: u64
+    /// Decoded size of one object key, in bytes.
+    pub max_key_bytes: u64
+    /// Length of one number, in bytes.
+    pub max_number_bytes: u64
+    /// Items in one array.
+    pub max_array_items: u64
+    /// Members in one object.
+    pub max_object_members: u64
+    /// Values in the whole document.
+    pub max_total_nodes: u64
+    /// Decoded bytes of all keys and strings together.
+    pub max_total_decoded_string_bytes: u64
+}
+
+/// The default limits: 1 MiB input, depth 64, 256 KiB per string, 16 KiB per
+/// key, 256 bytes per number, 100_000 array items and object members,
+/// 200_000 nodes, 1 MiB of decoded strings in total.
+pub fn Limits.new() -> Limits {
+    Limits {
+        max_input_bytes: 1_048_576,
+        max_depth: 64,
+        max_string_bytes: 262_144,
+        max_key_bytes: 16_384,
+        max_number_bytes: 256,
+        max_array_items: 100_000,
+        max_object_members: 100_000,
+        max_total_nodes: 200_000,
+        max_total_decoded_string_bytes: 1_048_576,
+    }
+}
+
+/// Tighter limits for small payloads: 64 KiB input, depth 32, 16 KiB per
+/// string, 1 KiB per key, 64 bytes per number, 4_096 array items and object
+/// members, 16_384 nodes, 64 KiB of decoded strings in total.
+pub fn Limits.conservative() -> Limits {
+    Limits {
+        max_input_bytes: 65_536,
+        max_depth: 32,
+        max_string_bytes: 16_384,
+        max_key_bytes: 1_024,
+        max_number_bytes: 64,
+        max_array_items: 4_096,
+        max_object_members: 4_096,
+        max_total_nodes: 16_384,
+        max_total_decoded_string_bytes: 65_536,
+    }
+}
+
+/// Looser limits for larger trusted documents: 64 MiB input, depth 128,
+/// 16 MiB per string, 256 KiB per key, 1_024 bytes per number, 5_000_000
+/// array items and object members, 10_000_000 nodes, 64 MiB of decoded
+/// strings in total.
+pub fn Limits.permissive() -> Limits {
+    Limits {
+        max_input_bytes: 67_108_864,
+        max_depth: 128,
+        max_string_bytes: 16_777_216,
+        max_key_bytes: 262_144,
+        max_number_bytes: 1_024,
+        max_array_items: 5_000_000,
+        max_object_members: 5_000_000,
+        max_total_nodes: 10_000_000,
+        max_total_decoded_string_bytes: 67_108_864,
+    }
+}

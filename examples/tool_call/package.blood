@@ -1,0 +1,8 @@
+Package {
+    name: "tool_call"
+    entry: "tool_call.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "json_stream", source: .Path { path: "../.." } }
+    ]
+}

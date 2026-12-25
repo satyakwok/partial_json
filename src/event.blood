@@ -1,0 +1,33 @@
+namespace json_stream
+
+/// One step of a JSON document fed to a `Streamer`.
+///
+/// Offsets are byte offsets in the whole input, counted across all chunks.
+/// Keys and strings are decoded. A number keeps its exact source text.
+@derive(Eq, Show)
+pub enum Event {
+    /// A `[`, with its byte offset.
+    ArrayStart(u64)
+    /// A `]`, with its byte offset.
+    ArrayEnd(u64)
+    /// A `{`, with its byte offset.
+    ObjectStart(u64)
+    /// A `}`, with its byte offset.
+    ObjectEnd(u64)
+    /// An object key, with escapes decoded.
+    Key(str)
+    /// A string value, with escapes decoded.
+    String(str)
+    /// A number, as written in the input.
+    Number(str)
+    /// `true` or `false`.
+    Bool(bool)
+    /// `null`.
+    Null
+    /// The bytes fed so far end before the next event. Feed more, or call
+    /// `finish` if there is no more.
+    NeedMoreData
+    /// The document is complete, `finish` was called, and only whitespace
+    /// followed. Later calls return `Eof` again.
+    Eof
+}
