@@ -2,6 +2,8 @@
 
 Read JSON while it is still arriving. For Blood.
 
+[![ci](https://github.com/satyakwok/partial_json/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/satyakwok/partial_json/actions/workflows/ci.yml)
+
 ## What you get
 
 A model sends a tool call a few bytes at a time. After each chunk you can
