@@ -26,7 +26,7 @@ jobs:
         run: clang --version
       - name: Install the latest Blood release
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/install.sh" https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh
+          curl -fsSL --retry 5 --retry-delay 3 -o "$RUNNER_TEMP/install.sh" https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh
           sh "$RUNNER_TEMP/install.sh" --version latest
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood --version

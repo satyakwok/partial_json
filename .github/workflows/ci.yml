@@ -30,7 +30,7 @@ jobs:
         run: clang --version
       - name: Install Blood
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_COMMIT/tools/install/install.sh"
+          curl -fsSL --retry 5 --retry-delay 3 -o "$RUNNER_TEMP/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_COMMIT/tools/install/install.sh"
           echo "$INSTALLER_SHA256  $RUNNER_TEMP/install.sh" | sha256sum -c -
           sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
