@@ -1,0 +1,42 @@
+# Runs the same steps on the latest Blood release, to see early when a new
+# release breaks this package. It only reports: a red run is the signal.
+# It does not commit, open issues or change anything.
+name: latest-blood
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # Ignore the toolchain pin in workspace.blood and use what was installed.
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Show clang (Blood needs 16 or newer)
+        run: clang --version
+      - name: Install the latest Blood release
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/install.sh" https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh
+          sh "$RUNNER_TEMP/install.sh" --version latest
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood --version
+      - name: Check
+        run: blood check
+      - name: Test
+        run: blood test
+      - name: Lint
+        # `blood lint` exits 0 even with findings, so check its last line.
+        run: |
+          out=$(blood lint)
+          echo "$out"
+          echo "$out" | tail -n 1 | grep -qx 'ok: 0 lint findings'
