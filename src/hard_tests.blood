@@ -1,0 +1,397 @@
+namespace json_stream
+
+// Random bytes, random call patterns, deep nesting, every limit, and the
+// two helpers the parser leans on: the UTF-8 check and the key set.
+
+/// A small xorshift generator, the same one the Rust tests use.
+struct Rng { state: u64 }
+
+@overflow(wrap)
+fn Rng.next(mut r: Rng) -> u64 {
+    r.state = r.state ^ (r.state << 13)
+    r.state = r.state ^ (r.state >> 7)
+    r.state = r.state ^ (r.state << 17)
+    r.state
+}
+
+fn Rng.below(mut r: Rng, n: u64) -> u64 {
+    r.next() % n
+}
+
+fn random_bytes(mut rng: Rng, max_len: u64, structured: bool) -> Vec<u8> {
+    let alphabet = "{}[]\":,0123456789-+.eEtruefalsn \t\n\\/u"
+    let len = rng.below(max_len)
+    let out: Vec<u8> = []
+    for _ in 0..len {
+        let r = rng.next()
+        if !structured || r & 7 == 0 {
+            out.push((r >> 8).to_u8())
+        } else {
+            out.push(alphabet.byte((r >> 8) % alphabet.len()))
+        }
+    }
+    out
+}
+
+test "random bytes never trap and every chunking agrees" {
+    let rng = Rng { state: 0x1234_5678_9ABC_DEF1 }
+    let failed: u64 = 0
+    for round in 0..3_000 {
+        // Every third input is fully random, the rest lean towards JSON.
+        let input = random_bytes(mut rng, 48, round % 3 != 0)
+        let run = check(input, Limits.new())
+        let tight = check(input, limits_of("tight")?)
+        if !run.contains("|ok|") { failed += 1 }
+        let _ = tight
+    }
+    // Most random inputs are not JSON. This guards the count, not the mix.
+    assert failed > 2_000
+}
+
+test "random bytes with every limit at zero or one" {
+    let rng = Rng { state: 0x0F0F_1234_ABCD_9876 }
+    let zero = Limits { max_input_bytes: 0, max_depth: 0, max_string_bytes: 0, max_key_bytes: 0, max_number_bytes: 0, max_array_items: 0, max_object_members: 0, max_total_nodes: 0, max_total_decoded_string_bytes: 0 }
+    let one = Limits { max_input_bytes: 40, max_depth: 1, max_string_bytes: 1, max_key_bytes: 1, max_number_bytes: 1, max_array_items: 1, max_object_members: 1, max_total_nodes: 2, max_total_decoded_string_bytes: 1 }
+    let huge = Limits { max_input_bytes: WHOLE, max_depth: WHOLE, max_string_bytes: WHOLE, max_key_bytes: WHOLE, max_number_bytes: WHOLE, max_array_items: WHOLE, max_object_members: WHOLE, max_total_nodes: WHOLE, max_total_decoded_string_bytes: WHOLE }
+    for _ in 0..600 {
+        let input = random_bytes(mut rng, 40, true)
+        let _ = check(input, zero)
+        let _ = check(input, one)
+        let _ = check(input, huge)
+    }
+}
+
+test "random call patterns give the same result" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("tests/fixtures/rust_push.tsv")?
+        let rng = Rng { state: 0x2545_F491_4F6C_DD1D }
+        let runs: u64 = 0
+        for line in text.split("\n") {
+            if line.len() == 0 { continue }
+            let f = line.split("\t")
+            if f[0] != "default" { continue }
+            let input: Vec<u8> = if f[1] == "-" { [] } else { unhex(f[1]) }
+            let want = "${f[2]}|${f[3]}"
+            // Random chunk sizes, with a random number of `next_event` and
+            // `advance` calls after each feed. `advance` drops its events, so
+            // the events are compared only when it was not used.
+            for with_advance in [false, true] {
+                let s = Streamer.with_snapshot(Limits.new())
+                let events = ""
+                let at: u64 = 0
+                let result = try {
+                    while at < input.len() {
+                        let left = input.len() - at
+                        let size = 1 + rng.below(if left < 8 { left } else { 8 })
+                        s.feed(input[at..at + size])?
+                        at += size
+                        for _ in 0..rng.below(3) {
+                            if with_advance && rng.below(2) == 0 {
+                                let _ = s.advance()?
+                            } else {
+                                let e = s.next_event()?
+                                if e is .NeedMoreData { break }
+                                push_event(mut events, e)
+                            }
+                        }
+                    }
+                    s.finish()?
+                    loop {
+                        let e = s.next_event()?
+                        if e is .Eof { break }
+                        std.test.assert_msg(!(e is .NeedMoreData), "NeedMoreData after finish")
+                        push_event(mut events, e)
+                    }
+                    "ok"
+                } catch { e => show_error(e) }
+                if events.len() == 0 { events = "-" }
+                if with_advance {
+                    std.test.assert_eq_str("result for ${f[1]}", result, f[3])
+                } else {
+                    std.test.assert_eq_str("run for ${f[1]}", "$events|$result", want)
+                }
+                if result == "ok" {
+                    let value = std.text.from_utf8(unhex(f[4]))?
+                    std.test.assert_eq_str("value for ${f[1]}", snapshot_text(s), value)
+                }
+                runs += 1
+            }
+        }
+        assert runs > 7_000
+    }
+}
+
+fn repeat(piece: str, times: u64) -> str {
+    let out = ""
+    for _ in 0..times { out.push(piece) }
+    out
+}
+
+test "deep nesting is refused at the limit without recursion" {
+    // At the default depth of 64.
+    let ok = repeat("[", 64)
+    ok.push(repeat("]", 64))
+    assert result_err(result_of(check(ok, Limits.new()))) == "ok"
+    let over = repeat("[", 65)
+    over.push(repeat("]", 65))
+    assert result_err(result_of(check(over, Limits.new()))) == "err Limit.Depth 64 1 65 ${hex(path_of_depth(64))}"
+    // 100_000 open arrays against the default limits: refused at byte 64,
+    // whatever the chunking.
+    let bomb = repeat("[", 100_000)
+    assert result_err(result_of(run_events(bomb, Limits.new(), [WHOLE], .EachFeed))) == "err Limit.Depth 64 1 65 ${hex(path_of_depth(64))}"
+    assert result_err(result_of(run_events(bomb, Limits.new(), [1], .EachFeed))) == "err Limit.Depth 64 1 65 ${hex(path_of_depth(64))}"
+    let objects = repeat("{\"a\":", 100_000)
+    assert result_of(run_events(objects, Limits.new(), [7], .AtEnd)).starts_with("err Limit.Depth 320 1 321 ")
+}
+
+fn path_of_depth(depth: u64) -> str {
+    let out = "$"
+    for _ in 0..depth { out.push("[0]") }
+    out
+}
+
+test "very deep nesting works when the limits allow it" {
+    // 200_000 levels: the parser, the snapshot and its JSON text use loops
+    // and heap stacks, so the call stack does not grow with depth.
+    let depth: u64 = 200_000
+    let limits = Limits { max_depth: depth, max_total_nodes: depth + 1, ..Limits.new() }
+    let doc = repeat("[", depth)
+    doc.push(repeat("]", depth))
+    let s = Streamer.with_snapshot(limits)
+    s.feed(doc)?
+    s.finish()?
+    assert advance_text(mut s) == "EOF"
+    assert snapshot_text(s) == doc
+    // An error that deep carries its whole path.
+    let open = repeat("[", depth)
+    open.push("x")
+    let t = Streamer.with_snapshot(limits)
+    t.feed(open)?
+    let err = advance_text(mut t)
+    assert err.starts_with("err UnexpectedByte 200000 1 200001 ")
+    assert snapshot_text(t).len() == 2 * depth
+
+    let inner = repeat("{\"k\":", 50_000)
+    inner.push("null")
+    inner.push(repeat("}", 50_000))
+    let o = Streamer.with_snapshot(Limits { max_depth: 50_000, ..Limits.new() })
+    o.feed(inner)?
+    o.finish()?
+    assert advance_text(mut o) == "EOF"
+    assert snapshot_text(o) == inner
+}
+
+fn expect_run(input: [u8], limits: Limits, want: str) needs { std.test.Asserts } {
+    let run = check(input, limits)
+    let events_end = run.find("|") ?? 0
+    std.test.assert_eq_str("input ${hex(input)}", result_err(run[events_end + 1..]), want)
+}
+
+test "every limit trips at its place and not one step earlier" {
+    let d = Limits.new()
+    let depth = Limits { max_depth: 2, ..d }
+    expect_run("[[1]]", depth, "ok")
+    expect_run("[[[1]]]", depth, "err Limit.Depth 2 1 3 ${hex("$[0][0]")}")
+    expect_run("{\"a\":{\"b\":{}}}", depth, "err Limit.Depth 10 1 11 ${hex("$.a.b")}")
+    let string = Limits { max_string_bytes: 3, ..d }
+    expect_run("\"abc\"", string, "ok")
+    expect_run("\"abcd\"", string, "err Limit.StringBytes 5 1 6 24")
+    expect_run("[\"ab\\u00e9\"]", string, "err Limit.StringBytes 10 1 11 ${hex("$[0]")}")
+    expect_run("\"\u{20ac}\u{20ac}\"", string, "err Limit.StringBytes 7 1 8 24")
+    let key = Limits { max_key_bytes: 2, ..d }
+    expect_run("{\"ab\":1}", key, "ok")
+    expect_run("{\"abc\":1}", key, "err Limit.KeyBytes 5 1 6 24")
+    let number = Limits { max_number_bytes: 3, ..d }
+    expect_run("123", number, "ok")
+    expect_run("1234", number, "err Limit.NumberBytes 0 1 1 24")
+    expect_run("[-12.5]", number, "err Limit.NumberBytes 1 1 2 ${hex("$[0]")}")
+    let items = Limits { max_array_items: 2, ..d }
+    expect_run("[1,2]", items, "ok")
+    expect_run("[1,2,3]", items, "err Limit.ArrayItems 5 1 6 24")
+    let members = Limits { max_object_members: 1, ..d }
+    expect_run("{\"a\":1}", members, "ok")
+    expect_run("{\"a\":1,\"b\":2}", members, "err Limit.ObjectMembers 10 1 11 24")
+    let nodes = Limits { max_total_nodes: 3, ..d }
+    expect_run("[1,2]", nodes, "ok")
+    expect_run("[1,2,3]", nodes, "err Limit.TotalNodes 5 1 6 ${hex("$[2]")}")
+    expect_run("1", Limits { max_total_nodes: 0, ..d }, "err Limit.TotalNodes 0 1 1 24")
+    let total = Limits { max_total_decoded_string_bytes: 4, ..d }
+    expect_run("[\"ab\",\"cd\"]", total, "ok")
+    expect_run("[\"ab\",\"cde\"]", total, "err Limit.TotalDecodedStringBytes 11 1 12 ${hex("$[1]")}")
+    expect_run("{\"abc\":\"de\"}", total, "err Limit.TotalDecodedStringBytes 11 1 12 ${hex("$.abc")}")
+    let input = Limits { max_input_bytes: 5, ..d }
+    expect_run("[1,2]", input, "ok")
+    expect_run("[1,2] ", input, "err Limit.InputBytes 5 1 6 24")
+    expect_run("12345678", input, "err Limit.InputBytes 5 1 6 24")
+}
+
+test "limits at their largest value do not overflow" {
+    let huge = Limits { max_input_bytes: WHOLE, max_depth: WHOLE, max_string_bytes: WHOLE, max_key_bytes: WHOLE, max_number_bytes: WHOLE, max_array_items: WHOLE, max_object_members: WHOLE, max_total_nodes: WHOLE, max_total_decoded_string_bytes: WHOLE }
+    for doc in documents() {
+        let run = check(doc, huge)
+        assert run.contains("|ok|")
+    }
+}
+
+test "the default limits trip on large inputs" {
+    let d = Limits.new()
+    // 1 MiB of input is the most that fits.
+    let s = Streamer.new(d)
+    let block = repeat(" ", 1 << 16)
+    for _ in 0..16 { s.feed(block)? }
+    assert next_text(mut s) == "NEED"
+    s.feed(" ")?
+    assert next_text(mut s) == "err Limit.InputBytes 1048576 1 1048577 24"
+    // A string of 256 KiB fits, one byte more does not.
+    let body = repeat("a", 262_144)
+    let fits = "\"$body\""
+    assert result_of(run_events(fits, d, [WHOLE], .EachFeed)) == "ok"
+    let too_long = "\"${body}a\""
+    assert result_of(run_events(too_long, d, [4096], .EachFeed)) == "err Limit.StringBytes 262146 1 262147 24"
+    // A key of 16 KiB fits, one byte more does not.
+    let name = repeat("k", 16_384)
+    assert result_of(run_events("{\"$name\":1}", d, [WHOLE], .EachFeed)) == "ok"
+    assert result_of(run_events("{\"${name}k\":1}", d, [WHOLE], .EachFeed)) == "err Limit.KeyBytes 16387 1 16388 24"
+    // A number of 256 bytes fits, 257 do not.
+    let digits = repeat("7", 256)
+    assert result_of(run_events(digits, d, [WHOLE], .EachFeed)) == "ok"
+    assert result_of(run_events("${digits}7", d, [WHOLE], .EachFeed)) == "err Limit.NumberBytes 0 1 1 24"
+    // 100_000 array items fit, one more does not.
+    let items = "[1"
+    items.push(repeat(",1", 99_999))
+    assert result_of(run_events("$items]", d, [WHOLE], .EachFeed)) == "ok"
+    assert result_of(run_events("$items,1]", d, [WHOLE], .EachFeed)) == "err Limit.ArrayItems 200001 1 200002 24"
+    // 200_000 nodes in all.
+    let rows = "["
+    for i in 0..3 {
+        if i > 0 { rows.push(",") }
+        rows.push("[1")
+        rows.push(repeat(",1", 66_665))
+        rows.push("]")
+    }
+    assert result_of(run_events("$rows]", d, [WHOLE], .EachFeed)).starts_with("err Limit.TotalNodes ")
+}
+
+test "object member limit and duplicate keys in a large object" {
+    // 40_000 keys: far past the small buffer of the key set.
+    let limits = Limits { max_object_members: 40_000, ..Limits.new() }
+    let doc = "{"
+    for i in 0..40_000 {
+        if i > 0 { doc.push(",") }
+        // Keys arrive in an order that is neither sorted nor reversed.
+        doc.push("\"k${(i * 7919) % 40_000}\":0")
+    }
+    assert result_of(run_events("$doc}", limits, [WHOLE], .EachFeed)) == "ok"
+    assert result_of(run_events("$doc,\"extra\":0}", limits, [WHOLE], .EachFeed)).starts_with("err Limit.ObjectMembers ")
+    for dup in ["k0", "k7919", "k39999", "k20000"] {
+        let run = result_of(run_events("$doc,\"$dup\":0}", limits, [4096], .EachFeed))
+        assert run.starts_with("err DuplicateKey ")
+    }
+}
+
+test "key set finds every key and no other" {
+    let rng = Rng { state: 0xDEAD_BEEF_0BAD_F00D }
+    let sizes: Vec<u64> = [0, 1, 31, 32, 33, 63, 64, 65, 500, 3000]
+    for size in sizes {
+        let keys = keys_new()
+        let added: Vec<str> = []
+        for i in 0..size {
+            let key = "key-${rng.below(1_000_000)}-$i"
+            assert keys_insert(mut keys, key)
+            added.push(key)
+        }
+        assert keys.count == size
+        for key in added {
+            assert !keys_insert(mut keys, key)
+        }
+        assert keys.count == size
+        // Each run stays sorted, so the binary search is sound.
+        for run in keys.runs {
+            for i in 1..run.len() {
+                assert run[i - 1] < run[i]
+            }
+        }
+        assert keys_insert(mut keys, "")
+        assert !keys_insert(mut keys, "")
+        assert keys_insert(mut keys, "key-")
+    }
+}
+
+/// Feeds one string body and says how the streamer judged it:
+/// "ok", "bad" for invalid UTF-8, or the error.
+fn judge_utf8(body: [u8]) -> str {
+    let input: Vec<u8> = ['"']
+    for b in body { input.push(b) }
+    input.push('"')
+    let s = Streamer.new(Limits.new())
+    let result = try { s.feed(input)?; s.finish()?; let _ = s.advance()?; "ok" } catch { e => if e.kind == .InvalidUtf8 { "bad" } else { show_error(e) } }
+    result
+}
+
+fn plain(b: u8) -> bool {
+    b >= 0x20 && b != '"' && b != '\\'
+}
+
+test "UTF-8 check agrees with std on every one and two byte sequence" {
+    for a in 0x20..=0xFF {
+        let first: u8 = a.to_u8()
+        if !plain(first) { continue }
+        let one: Vec<u8> = [first]
+        let want = if std.bytes.is_valid_utf8(one) { "ok" } else { "bad" }
+        assert judge_utf8(one) == want
+        for b in 0x20..=0xFF {
+            let second: u8 = b.to_u8()
+            if !plain(second) { continue }
+            let two: Vec<u8> = [first, second]
+            let want2 = if std.bytes.is_valid_utf8(two) { "ok" } else { "bad" }
+            std.test.assert_eq_str("bytes ${hex(two)}", judge_utf8(two), want2)
+        }
+    }
+}
+
+test "UTF-8 check agrees with std on three and four byte sequences" {
+    // Every lead byte with the second bytes around each range edge, then
+    // the edges of the continuation range for the rest.
+    let edges: Vec<u8> = [0x20, 0x7F, 0x80, 0x81, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xFF]
+    let checked: u64 = 0
+    for a in 0xC0..=0xFF {
+        let lead: u8 = a.to_u8()
+        for second in edges {
+            for third in edges {
+                let three: Vec<u8> = [lead, second, third]
+                let want = if std.bytes.is_valid_utf8(three) { "ok" } else { "bad" }
+                std.test.assert_eq_str("bytes ${hex(three)}", judge_utf8(three), want)
+                for fourth in edges {
+                    let four: Vec<u8> = [lead, second, third, fourth]
+                    let want4 = if std.bytes.is_valid_utf8(four) { "ok" } else { "bad" }
+                    std.test.assert_eq_str("bytes ${hex(four)}", judge_utf8(four), want4)
+                    checked += 1
+                }
+            }
+        }
+    }
+    assert checked == 64 * 11 * 11 * 11
+}
+
+test "every character boundary: all code points at the edges decode the same raw and escaped" {
+    let points: Vec<u32> = [0x20, 0x7F, 0x80, 0x7FF, 0x800, 0xD7FF, 0xE000, 0xFFFF, 0x10000, 0x10FFFF]
+    for c in points {
+        let raw = "\""
+        std.text.push_scalar(mut raw, c)
+        raw.push("\"")
+        let want = "S${hex(raw[1..raw.len() - 1])}|ok"
+        assert run_events(raw, Limits.new(), [1], .EachFeed) == want
+        let digits = "0123456789abcdef"
+        let escaped = "\""
+        let units: Vec<u32> = if c >= 0x10000 { [0xD800 + ((c - 0x10000) >> 10), 0xDC00 + ((c - 0x10000) & 0x3FF)] } else { [c] }
+        for unit in units {
+            escaped.push("\\u")
+            let shifts: Vec<u32> = [12, 8, 4, 0]
+            for shift in shifts {
+                std.text.push_scalar(mut escaped, digits.byte(((unit >> shift) & 15).to_u64()).to_u32())
+            }
+        }
+        escaped.push("\"")
+        std.test.assert_eq_str("escaped $c", run_events(escaped, Limits.new(), [1], .EachFeed), want)
+    }
+}

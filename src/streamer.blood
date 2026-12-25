@@ -77,7 +77,7 @@ priv struct Keys {
     count: u64
 }
 
-priv fn Keys.new() -> Keys {
+priv fn keys_new() -> Keys {
     Keys { small: [], runs: [], count: 0 }
 }
 
@@ -110,7 +110,7 @@ priv fn merge_runs(move a: Vec<str>, move b: Vec<str>) -> Vec<str> {
 }
 
 /// Adds `key`. Returns false if it is already there.
-priv fn Keys.insert(mut k: Keys, key: str) -> bool {
+priv fn keys_insert(mut k: Keys, key: str) -> bool {
     for i in 0..k.small.len() {
         if k.small[i] == key { return false }
     }
@@ -735,7 +735,7 @@ priv fn Streamer.on_byte(mut s: Streamer, byte: u8) -> Event fails { Stop } {
         let node = s.insert(if is_obj { Kind.Object } else { Kind.Array }, "", false)
         s.frames.push(Frame { is_obj, items: 0, node })
         if is_obj {
-            s.keys.push(Keys.new())
+            s.keys.push(keys_new())
             s.state = .AfterObjOpen
             return .ObjectStart(here.offset)
         }
@@ -1032,7 +1032,7 @@ priv fn Streamer.end_string(mut s: Streamer) -> Event fails { Stop } {
     }
     let open = s.keys.len()
     if open == 0 { fail s.broken() }
-    if !s.keys[open - 1].insert(text) {
+    if !keys_insert(mut s.keys[open - 1], text) {
         fail s.err_at(.DuplicateKey, s.tok_start)
     }
     if s.keys[open - 1].count > s.limits.max_object_members {
