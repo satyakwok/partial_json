@@ -13,10 +13,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BLOOD_VERSION: "0.0.22"
-  # The commit of the v0.0.22 tag of anomalyco/blood, and the SHA-256 of its installer.
-  BLOOD_COMMIT: 0d07ddcf89721ce27cff19f8a346029fc0f28937
-  INSTALLER_SHA256: 1ea6e84a721766502bac2cdcb22c96eb5157e161f321ef13d95f656d68ffc6cd
+  BLOOD_VERSION: "0.0.23"
+  # The commit of the v0.0.23 tag of anomalyco/blood, and the SHA-256 of its installer.
+  BLOOD_COMMIT: f3fc22cb0beab5bef698feaf274a7d472deb61af
+  INSTALLER_SHA256: efcfc001edd1fe2ca77705a0efbed7b780ce7efc7516ed6d64ec13699e1c6fc3
 
 jobs:
   test:

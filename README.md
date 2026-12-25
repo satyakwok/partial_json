@@ -4,7 +4,7 @@ Read JSON while it is still arriving, for the [Blood](https://github.com/anomaly
 
 Experimental: Blood is pre-alpha and may break this.
 
-Tested on Blood 0.0.22.
+Tested on Blood 0.0.23.
 
 ## What it does
 
