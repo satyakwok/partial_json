@@ -1,0 +1,79 @@
+namespace json_stream_bench
+
+/// A list of tool calls of about `size` bytes: keys, numbers, literals and
+/// strings with escapes and characters of 2 and 3 bytes.
+priv fn document(size: u64) -> Vec<u8> {
+    let out = "{\"calls\":["
+    let i: u64 = 0
+    while out.len() + 2 < size {
+        if i > 0 { out.push(",") }
+        out.push("{\"id\":$i,\"name\":\"write_file\",\"ok\":true,\"arguments\":{\"path\":\"src/step_$i.rs\",\"content\":\"fn step_$i() {\\n\\tprintln!(\\\"h\u{e9}llo $i \u{2192} \\\\\\\\ \\u00e9\\\");\\n}\\n\"}}")
+        i += 1
+    }
+    out.push("]}")
+    std.bytes.of_str(out)
+}
+
+priv fn limits() -> json_stream.Limits {
+    json_stream.Limits {
+        max_input_bytes: 4 << 20,
+        max_total_decoded_string_bytes: 4 << 20,
+        ..json_stream.Limits.new()
+    }
+}
+
+/// Feeds `input` one byte at a time and parses after every byte. Returns
+/// the nanoseconds it took.
+priv fn time_once(input: Vec<u8>, snapshot: bool) -> u64 needs { std.sys.Clock } fails { json_stream.Error } {
+    let s = if snapshot { json_stream.Streamer.with_snapshot(limits()) } else { json_stream.Streamer.new(limits()) }
+    let start = std.sys.Clock.now()
+    for i in 0..input.len() {
+        s.feed(input[i..i + 1])?
+        if snapshot {
+            let _ = s.advance()?
+        } else {
+            loop {
+                let e = s.next_event()?
+                if e is .NeedMoreData { break }
+            }
+        }
+    }
+    s.finish()?
+    let _ = s.advance()?
+    std.sys.Clock.now() - start
+}
+
+/// The fastest of `runs` runs.
+priv fn best(input: Vec<u8>, snapshot: bool, runs: u64) -> u64 needs { std.sys.Clock } fails { json_stream.Error } {
+    let low = time_once(input, snapshot)?
+    for _ in 1..runs {
+        let t = time_once(input, snapshot)?
+        if t < low { low = t }
+    }
+    low
+}
+
+priv fn run() -> () needs { std.sys.Stdio, std.sys.Clock } fails { json_stream.Error, std.sys.IoError } {
+    std.sys.Stdio.write_out("mode      bytes      ms        ns/byte\n")?
+    let sizes: Vec<u64> = [10_000, 100_000, 1_000_000]
+    for snapshot in [false, true] {
+        for size in sizes {
+            let input = document(size)
+            let runs: u64 = if size < 1_000_000 { 20 } else { 5 }
+            let ns = best(input, snapshot, runs)?
+            let mode = if snapshot { "snapshot" } else { "events  " }
+            let ms_whole = ns / 1_000_000
+            let ms_frac = (ns % 1_000_000) / 1_000
+            let pad = if ms_frac < 10 { "00" } else if ms_frac < 100 { "0" } else { "" }
+            let per_byte = ns * 10 / input.len()
+            std.sys.Stdio.write_out("$mode  ${input.len()}  $ms_whole.$pad$ms_frac  ${per_byte / 10}.${per_byte % 10}\n")?
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+    try { run()?; 0 } catch {
+        json_stream.Error { .. } => 1,
+        std.sys.IoError { .. } => 2,
+    }
+}
