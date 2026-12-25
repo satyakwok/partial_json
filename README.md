@@ -217,6 +217,8 @@ Tested on Blood 0.0.23.
 
 Experimental: Blood is pre-alpha and may break this.
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) to send a change and [SECURITY.md](SECURITY.md) to report a security problem.
+
 ## License
 
 MIT
