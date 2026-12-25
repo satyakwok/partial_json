@@ -1,0 +1,10 @@
+/// The short example of the README.
+Package {
+    name: "short"
+    version: "0.1.0"
+    entry: "short.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "partial_json", source: .Path { path: "../.." } }
+    ]
+}

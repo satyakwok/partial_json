@@ -1,7 +1,7 @@
-/// `json_stream`: read JSON while it is still arriving, in chunks of any size.
+/// `partial_json`: read JSON while it is still arriving, in chunks of any size.
 /// Pure Blood, no FFI, no unsafe, no runtime dependencies. `verify` is used by the tests only.
 Package {
-    name: "json_stream"
+    name: "partial_json"
     version: "0.1.0"
     src: "src"
     caps: []

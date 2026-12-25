@@ -1,4 +1,4 @@
-namespace json_stream_bench
+namespace partial_json_bench
 
 /// A list of tool calls of about `size` bytes: keys, numbers, literals and
 /// strings with escapes and characters of 2 and 3 bytes.
@@ -14,18 +14,18 @@ priv fn document(size: u64) -> Vec<u8> {
     std.bytes.of_str(out)
 }
 
-priv fn limits() -> json_stream.Limits {
-    json_stream.Limits {
+priv fn limits() -> partial_json.Limits {
+    partial_json.Limits {
         max_input_bytes: 4 << 20,
         max_total_decoded_string_bytes: 4 << 20,
-        ..json_stream.Limits.new()
+        ..partial_json.Limits.new()
     }
 }
 
 /// Feeds `input` one byte at a time and parses after every byte. Returns
 /// the nanoseconds it took.
-priv fn time_once(input: Vec<u8>, snapshot: bool) -> u64 needs { std.sys.Clock } fails { json_stream.Error } {
-    let s = if snapshot { json_stream.Streamer.with_snapshot(limits()) } else { json_stream.Streamer.new(limits()) }
+priv fn time_once(input: Vec<u8>, snapshot: bool) -> u64 needs { std.sys.Clock } fails { partial_json.Error } {
+    let s = if snapshot { partial_json.Streamer.with_snapshot(limits()) } else { partial_json.Streamer.new(limits()) }
     let start = std.sys.Clock.now()
     for i in 0..input.len() {
         s.feed(input[i..i + 1])?
@@ -44,7 +44,7 @@ priv fn time_once(input: Vec<u8>, snapshot: bool) -> u64 needs { std.sys.Clock }
 }
 
 /// The fastest of `runs` runs.
-priv fn best(input: Vec<u8>, snapshot: bool, runs: u64) -> u64 needs { std.sys.Clock } fails { json_stream.Error } {
+priv fn best(input: Vec<u8>, snapshot: bool, runs: u64) -> u64 needs { std.sys.Clock } fails { partial_json.Error } {
     let low = time_once(input, snapshot)?
     for _ in 1..runs {
         let t = time_once(input, snapshot)?
@@ -53,7 +53,7 @@ priv fn best(input: Vec<u8>, snapshot: bool, runs: u64) -> u64 needs { std.sys.C
     low
 }
 
-priv fn run() -> () needs { std.sys.Stdio, std.sys.Clock } fails { json_stream.Error, std.sys.IoError } {
+priv fn run() -> () needs { std.sys.Stdio, std.sys.Clock } fails { partial_json.Error, std.sys.IoError } {
     std.sys.Stdio.write_out("mode      bytes      ms        ns/byte\n")?
     let sizes: Vec<u64> = [10_000, 100_000, 1_000_000]
     for snapshot in [false, true] {
@@ -73,7 +73,7 @@ priv fn run() -> () needs { std.sys.Stdio, std.sys.Clock } fails { json_stream.E
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock } {
     try { run()?; 0 } catch {
-        json_stream.Error { .. } => 1,
+        partial_json.Error { .. } => 1,
         std.sys.IoError { .. } => 2,
     }
 }

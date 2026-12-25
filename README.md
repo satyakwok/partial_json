@@ -1,95 +1,89 @@
-# json_stream
+# partial_json
 
-Read JSON while it is still arriving, for the [Blood](https://github.com/anomalyco/blood) language.
+Read JSON while it is still arriving. For Blood.
 
-Experimental: Blood is pre-alpha and may break this.
+## What you get
 
-Tested on Blood 0.0.23.
+A model sends a tool call a few bytes at a time. After each chunk you can
+read the document as far as it has arrived:
 
-## What it does
+```text
+chunk  {"name": "write_file", "argu
+reads  {"name":"write_file"}
+chunk  ments": {"path": "notes.md", "con
+reads  {"name":"write_file","arguments":{"path":"notes.md"}}
+chunk  tent": "# Plan\n- read the R
+reads  {"name":"write_file","arguments":{"path":"notes.md","content":"# Plan\n- read the R"}}
+chunk  FC\n- ship", "append": fal
+reads  {"name":"write_file","arguments":{"path":"notes.md","content":"# Plan\n- read the RFC\n- ship"}}
+chunk  se}}
+reads  {"name":"write_file","arguments":{"path":"notes.md","content":"# Plan\n- read the RFC\n- ship","append":false}}
+```
 
-A model sends a tool call as JSON, a few bytes at a time. `json_stream` takes
-those bytes in chunks of any size and lets you:
-
-- pull events (`ObjectStart`, `Key`, `String`, ...) as soon as they are final, or
-- read the document parsed so far at any time, with a string that is still
-  arriving visible up to the last complete character.
-
-It is strict. Invalid JSON is an error with its byte offset, line and column.
-It never guesses a repair. After an error every later call returns the same
-error.
-
-It is a port of `PushStreamer` from the Rust crate
-[reliakit-json](https://github.com/satyakwok/reliakit). No FFI, no unsafe, no
-runtime dependencies.
-
-The package declares `caps: []`. With that, the Blood compiler checks that
-the library cannot use files, the network, the clock or any other host
-service. It can only work on the bytes you give it.
+This is the output of `blood run tool_call.main`. A test compares it with
+this file.
 
 ## Install
 
 ```sh
-blood pkg add github:satyakwok/blood-json-stream@v0.1.0 --name json_stream
+blood pkg add github:satyakwok/partial_json@v0.1.0
 ```
-
-`--name json_stream` is needed: Blood takes the package name from the
-repository name by default, and refuses names with a `-`.
 
 ## Example
 
 ```blood
-namespace app
+namespace short
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    let s = json_stream.Streamer.with_snapshot(json_stream.Limits.new())
-    let chunks = ["{\"path\": \"a.txt\", \"con", "tent\": \"line 1\\nli", "ne 2\", \"append\": fal", "se}"]
+    let s = partial_json.Streamer.with_snapshot(partial_json.Limits.new())
     try {
-        for chunk in chunks {
-            s.feed(chunk)?
-            let _ = s.advance()?
-            if s.snapshot() is .Some(doc) {
-                std.sys.Stdio.write_out("${doc.to_json()}\n")?
-            }
-        }
-        // No more input. A document that is cut short is an error here.
-        s.finish()?
+        s.feed("{\"city\": \"Jak")?
         let _ = s.advance()?
+        let .Some(doc) = s.snapshot() else { return 1 }
+        std.sys.Stdio.write_out("${doc.to_json()}\n")?
         0
-    } catch {
-        json_stream.Error { .. } => 1,
-        std.sys.IoError { .. } => 2,
-    }
+    } catch { partial_json.Error { .. } => 1, std.sys.IoError { .. } => 2 }
 }
 ```
 
-It prints:
+It prints `{"city":"Jak"}`. Run it with `blood run short.main`. A test
+compares this block with `examples/short/main.blood`.
 
-```text
-{"path":"a.txt"}
-{"path":"a.txt","content":"line 1\nli"}
-{"path":"a.txt","content":"line 1\nline 2"}
-{"path":"a.txt","content":"line 1\nline 2","append":false}
-```
+## Why use it
 
-A longer example is in `examples/tool_call`. Run it from this repository with
-`blood run tool_call.main`.
+- **Strict.** Invalid JSON is an error with its byte offset, line and
+  column. It never guesses a repair. Check: `blood test -k limit` and
+  `blood test -k fixture`.
+- **Linear time.** A document fed one byte at a time costs 61 to 63 ns per
+  byte for events and 79 to 83 ns per byte with the document kept, at 10 KB,
+  100 KB and 1 MB. Check: `blood run --release partial_json_bench.main`.
+- **Same results as the Rust parser.** Same events, errors and final values
+  as `PushStreamer` of [reliakit-json](https://github.com/satyakwok/reliakit)
+  on 7,310 inputs. Check: `blood test -k fixture`.
+- **No access to your machine.** The package declares `caps: []`, so the
+  Blood compiler checks that it cannot touch files or the network. Check:
+  `package.blood` and `blood check`.
+- **No dependencies, and limits on depth and size.** Check: `package.blood`
+  and the table below.
+
+## When not to use it
+
+- You want broken JSON repaired. This library reports the error and stops.
+- You have the whole document already. Use `std.json`.
 
 ## API
 
 ```blood
-json_stream.Streamer.new(limits)            // events only
-json_stream.Streamer.with_snapshot(limits)  // events and the document so far
-s.feed(chunk)       // store bytes, any split, fails { json_stream.Error }
+partial_json.Streamer.new(limits)            // events
+partial_json.Streamer.with_snapshot(limits)  // events and the document so far
+s.feed(chunk)       // store bytes, any split
 s.finish()          // no more input
 s.next_event()      // next Event, or NeedMoreData, or Eof after finish
 s.advance()         // parse all fed bytes, return NeedMoreData or Eof
-s.snapshot()        // Option<Value>, a read-only view
+s.snapshot()        // Option<Value>, a view you can read but not change
 ```
 
-Reads on a `Value`:
-
-| Call | Result |
+| Call on a `Value` | Result |
 |---|---|
 | `v.kind()` | `Null`, `Bool`, `Number`, `String`, `Array` or `Object` |
 | `v.get(key)` | member of an object |
@@ -102,44 +96,27 @@ Reads on a `Value`:
 | `v.as_bool()`, `v.is_null()` | literals |
 | `v.to_json()` | compact JSON text |
 
-Walk an object with `len`, `key_at` and `item`.
+Walk an object with `len`, `key_at` and `item`. A `Value` borrows the
+streamer, so read what you need before the next `feed`, `next_event` or
+`advance`.
 
-A `Value` borrows the streamer. Read what you need before the next `feed`,
-`next_event` or `advance`.
-
-### What the snapshot shows
+What the document shows while it arrives:
 
 - An array or object shows at its opening bracket and grows.
 - A string shows at its opening quote and grows. It never ends in half a
   UTF-8 character or half an escape.
-- A number shows only when it is complete. `12` may still become `123`, so
-  it needs the byte after it, or `finish`.
-- `true`, `false` and `null` show only when complete.
-- A key shows when its value shows. So a key with a string, array or object
-  shows at the first byte of that value, and a key with a number or literal
-  shows when that value is complete. An object never holds a key without a
+- A number shows when it is complete. `12` may still become `123`, so it
+  needs the byte after it, or `finish`.
+- `true`, `false` and `null` show when complete.
+- A key shows when its value shows. An object never holds a key without a
   value.
-- After an error the snapshot stays as it was.
-
-### Errors
-
-`json_stream.Error` has `kind`, `offset` (bytes from 0, across all chunks),
-`line` and `column` (from 1, column counts bytes) and `path` (like `$.a[1]`).
-`e.message()` gives one line of text:
-`unexpected byte at byte 5, line 2, column 2, path: $[1]`.
-
-Before `finish`, running out of input is not an error. `next_event` returns
-`NeedMoreData`. It also returns `NeedMoreData` after a complete document
-until `finish`, because a later byte could still be trailing data.
-
-Checks that need the whole input in a batch parser run here when the parse
-reaches the byte: size, UTF-8, and a byte-order mark at the start (an error
-of kind `InvalidUtf8` at offset 0).
+- After an error the document stays as it was.
 
 ## Limits
 
-Every streamer takes a `Limits` value. The defaults are the ones of the Rust
-crate.
+Every streamer takes a `Limits` value. The defaults are those of the Rust
+crate. They are set in `src/limits.blood`, and `blood test -k defaults`
+checks them.
 
 | Field | `Limits.new()` | `conservative()` | `permissive()` |
 |---|---|---|---|
@@ -147,7 +124,7 @@ crate.
 | `max_depth` | 64 | 32 | 128 |
 | `max_string_bytes` | 256 KiB | 16 KiB | 16 MiB |
 | `max_key_bytes` | 16 KiB | 1 KiB | 256 KiB |
-| `max_number_bytes` | 256 | 64 | 1024 |
+| `max_number_bytes` | 256 | 64 | 1,024 |
 | `max_array_items` | 100,000 | 4,096 | 5,000,000 |
 | `max_object_members` | 100,000 | 4,096 | 5,000,000 |
 | `max_total_nodes` | 200,000 | 16,384 | 10,000,000 |
@@ -156,80 +133,87 @@ crate.
 Change single fields like this:
 
 ```blood
-let limits = json_stream.Limits { max_depth: 8, ..json_stream.Limits.new() }
+let limits = partial_json.Limits { max_depth: 8, ..partial_json.Limits.new() }
 ```
 
 Going over a limit is an error of kind `LimitExceeded(...)`. Bytes past
-`max_input_bytes` are not stored.
+`max_input_bytes` are not stored. Nesting does not use the call stack, so
+depth is bounded by `max_depth` and nothing else.
 
-## Cost
+## Errors
 
-`feed` only stores bytes. Each byte is looked at a bounded number of times,
-whatever the chunk sizes, so total work is linear in the input. A test feeds
-1 MiB one byte at a time and checks that at most 4 looks per byte happen.
+`partial_json.Error` has `kind`, `offset` (bytes from 0, across all chunks),
+`line` and `column` (from 1, column counts bytes) and `path` (like
+`$.a[1]`). `e.message()` gives one line:
+`unexpected byte at byte 5, line 2, column 2, path: $[1]`.
 
-Time for a document of tool calls fed one byte at a time, parsed after every
-byte (`blood run --release json_stream_bench.main`, one x86-64 machine, best
-of 5 to 20 runs):
+After an error, every later call returns the same error.
 
-| Mode | 10 KB | 100 KB | 1 MB |
+Before `finish`, running out of input is not an error: `next_event` returns
+`NeedMoreData`. It also returns `NeedMoreData` after a complete document
+until `finish`, because a later byte could still be trailing data.
+
+Size, UTF-8 and a byte-order mark at the start are checked when the parse
+reaches the byte, not up front.
+
+## Timings
+
+Time to parse a document of tool calls fed one byte at a time, with a parse
+after every byte. Command: `blood run --release partial_json_bench.main`,
+run three times on Blood 0.0.23 on one idle x86-64 machine (Xeon Gold 6138).
+The table holds the middle run. Each run reports its fastest pass.
+
+| Mode | Bytes | ms | ns per byte |
 |---|---|---|---|
-| events | 0.6 ms | 6.0 ms | 59.9 ms |
-| snapshot | 0.7 ms | 7.5 ms | 82.6 ms |
+| events | 10,135 | 0.613 | 60.5 |
+| events | 100,059 | 6.134 | 61.3 |
+| events | 1,000,133 | 62.820 | 62.8 |
+| snapshot | 10,135 | 0.805 | 79.4 |
+| snapshot | 100,059 | 8.100 | 80.9 |
+| snapshot | 1,000,133 | 83.470 | 83.4 |
 
-Parsed bytes are dropped at the next `feed`. Without a snapshot, memory is
-bounded by the limits plus the bytes fed and not yet parsed. With a snapshot
-the document so far is kept.
+`blood test -k linear` feeds 1 MiB one byte at a time and checks that no
+more than 4 looks per byte happen.
 
-Nesting does not use the call stack: the parser, the snapshot and `to_json`
-use loops, so depth is bounded only by `max_depth`.
+Looking up a key with `get` checks each key of that object in turn. Each new
+key is checked against the other keys of its object: one by one up to 32
+keys, then with a few binary searches over sorted runs. No hashing is used,
+so chosen keys cannot slow it down.
 
-Looking up a key with `get` checks each key of that object in turn.
+## How it is tested
 
-Each new key is checked against the other keys of its object: one by one
-up to 32 keys, then with a few binary searches over sorted runs. No hashing
-is used, so chosen keys cannot slow it down.
+Run `blood check`, `blood test` and `blood lint`. `blood test` runs 47 tests.
 
-## Differences from the Rust version
+- **Against Rust.** `tests/fixtures/rust_push.tsv` holds the events, errors
+  and final values the Rust `PushStreamer` gives for 7,310 inputs. Each input
+  runs in many chunkings, including every split into two chunks.
+  `blood test -k fixture`.
+- **Every cut point.** Four tool calls are cut at every byte. The document
+  must stay valid JSON, never shrink, and show keys, numbers and literals at
+  the right byte. `blood test -k "cut point"`.
+- **Random bytes, deep nesting, every limit.** `blood test -k random`,
+  `blood test -k nesting`, `blood test -k limit`.
+- **This file.** The output block and the example above are compared with
+  the real examples. `blood test -k README`.
+- **A property test.** `src/verify_tests.blood` uses Blood's `verify`
+  package, as a test dependency. It draws random documents, about half of
+  them broken, and feeds each one whole and in random chunks. Both runs must
+  give the same events, the same error and the same final value. 2,000
+  trials with the default limits and 2,000 with tight limits.
+  `blood test -k verify`.
 
-- `Event.Number` and `Value.as_number` carry the number as its source text.
-  There is no `JsonNumber` type. `as_f64`, `as_i64` and `as_u64` return
-  `.None` where Rust returns an error.
-- The snapshot is a read-only `Value` view, not a `JsonValue` tree. An object
-  is walked with `len`, `key_at` and `item` instead of `iter()`.
-- `Limits` is a plain struct with public fields. There are no `with_*`
-  builders.
-- `Error.path` is text (`$.a[1]`), not a list of segments.
-- There is no `parse` and no borrowed `Streamer` here, so "same result as
-  `parse`" is not tested in this repository. The tests compare with the
-  output of the Rust `PushStreamer` instead.
-- Duplicate keys are found with sorted runs instead of a `BTreeSet`.
+What the property test does not prove: that the result is the same for every
+input, or that the result is the right one. Sampled runs are evidence, not
+proof. Whether the result is right is checked by the Rust fixture.
 
-## Development
+Differences from the Rust version: numbers are carried as their source text,
+the document is a flat `Value` view and not a tree, `Limits` is a plain
+struct without `with_*` builders, `Error.path` is text, and there is no
+`parse` in this package to compare with.
 
-```sh
-blood check
-blood test
-blood lint
-```
+Tested on Blood 0.0.23.
 
-`tests/fixtures/rust_push.tsv` holds the events, errors and final values the
-Rust `PushStreamer` gives for 7,310 inputs. The tests run each input in many
-chunkings, including every split into two chunks, and compare.
-
-### The property test
-
-`src/verify_tests.blood` uses Blood's `verify` package, as a test dependency
-only. It draws random documents, about half of them broken (a flipped bit, a
-cut, an extra byte, a byte that is not UTF-8), and feeds each one whole and
-in random chunks. Both runs must give the same events, the same error and
-the same final value. It runs 2,000 trials with the default limits and 2,000
-with tight limits, from fixed seeds, and shrinks a failing input.
-
-What it shows: on the sampled inputs, the result does not depend on how the
-input is split. What it does not show: that this holds for every input, or
-that the result is the right one. Sampled runs are evidence, not proof.
-Whether the result is right is checked by the Rust fixture above.
+Experimental: Blood is pre-alpha and may break this.
 
 ## License
 

@@ -1,4 +1,4 @@
-namespace json_stream
+namespace partial_json
 
 /// The type of a JSON value.
 @derive(Copy, Eq, Show)

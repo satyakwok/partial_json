@@ -1,4 +1,4 @@
-namespace json_stream
+namespace partial_json
 
 // A property test with pkg/verify (a test dependency only). It draws random
 // documents, valid and broken, feeds each one whole and in random chunks,

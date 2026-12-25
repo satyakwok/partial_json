@@ -1,0 +1,12 @@
+namespace short
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let s = partial_json.Streamer.with_snapshot(partial_json.Limits.new())
+    try {
+        s.feed("{\"city\": \"Jak")?
+        let _ = s.advance()?
+        let .Some(doc) = s.snapshot() else { return 1 }
+        std.sys.Stdio.write_out("${doc.to_json()}\n")?
+        0
+    } catch { partial_json.Error { .. } => 1, std.sys.IoError { .. } => 2 }
+}

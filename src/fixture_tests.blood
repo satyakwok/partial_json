@@ -1,4 +1,4 @@
-namespace json_stream
+namespace partial_json
 
 // Compares the streamer with reliakit-json's PushStreamer. The fixture
 // tests/fixtures/rust_push.tsv is the output of a small Rust program: one

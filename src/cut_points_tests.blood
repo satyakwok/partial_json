@@ -1,4 +1,4 @@
-namespace json_stream
+namespace partial_json
 
 // The snapshot of a tool call at every cut point. Each document is fed one
 // byte at a time and `advance` runs after every byte.

@@ -1,4 +1,4 @@
-namespace json_stream
+namespace partial_json
 
 // Random bytes, random call patterns, deep nesting, every limit, and the
 // two helpers the parser leans on: the UTF-8 check and the key set.

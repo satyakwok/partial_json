@@ -1,11 +1,11 @@
 /// Times the streamer on documents of 10 KB, 100 KB and 1 MB fed one byte
 /// at a time.
 Package {
-    name: "json_stream_bench"
+    name: "partial_json_bench"
     version: "0.1.0"
-    entry: "json_stream_bench.main"
+    entry: "partial_json_bench.main"
     caps: [.Stdio, .Clock]
     deps: [
-        Dep { name: "json_stream", source: .Path { path: ".." } }
+        Dep { name: "partial_json", source: .Path { path: ".." } }
     ]
 }

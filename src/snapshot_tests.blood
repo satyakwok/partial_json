@@ -1,4 +1,4 @@
-namespace json_stream
+namespace partial_json
 
 fn expect_snapshot(prefix: [u8], want: str) needs { std.test.Asserts } {
     std.test.assert_eq_str("snapshot of ${hex(prefix)}", snapshot_of(prefix), want)

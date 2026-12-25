@@ -1,62 +1,39 @@
 namespace tool_call
 
-/// The chunks a model might send. They split keys, escapes and a UTF-8
-/// character anywhere.
-priv fn chunks() -> Vec<Vec<u8>> {
-    let out: Vec<Vec<u8>> = []
-    out.push(std.bytes.of_str("{\"name\": \"write_fi"))
-    out.push(std.bytes.of_str("le\", \"arguments\": {\"path\": \"notes.md\", \"con"))
-    out.push(std.bytes.of_str("tent\": \"# Plan\\n- read"))
-    out.push(std.bytes.of_str(" the RFC\\n- write the te"))
-    out.push(std.bytes.of_str("sts \\u00e9\\n- ship\\n"))
-    // The next two chunks cut a three byte character in two.
-    let cut: Vec<u8> = ['\\', 'n', 'D', 'o', 'n', 'e', ' ', 0xE2, 0x86]
-    out.push(cut)
-    let rest: Vec<u8> = [0x92, '"']
-    out.push(rest)
-    out.push(std.bytes.of_str(", \"append\": fal"))
-    out.push(std.bytes.of_str("se}}"))
-    out
+/// A tool call as a model might send it, cut in the middle of keys, of a
+/// string and of a literal.
+pub fn chunks() -> Vec<str> {
+    [
+        "{\"name\": \"write_file\", \"argu",
+        "ments\": {\"path\": \"notes.md\", \"con",
+        "tent\": \"# Plan\\n- read the R",
+        "FC\\n- ship\", \"append\": fal",
+        "se}}",
+    ]
 }
 
-/// One line that shows the tool call as far as it has arrived.
-priv fn describe(s: json_stream.Streamer) -> str {
-    let .Some(call) = s.snapshot() else { return "(nothing yet)" }
-    let out = "tool="
-    if call.get("name") is .Some(name) {
-        out.push(name.as_str() ?? "")
-    } else {
-        out.push("?")
-    }
-    let .Some(arguments) = call.get("arguments") else { return out }
-    for i in 0..arguments.len() {
-        let .Some(key) = arguments.key_at(i) else { continue }
-        let .Some(value) = arguments.item(i) else { continue }
-        out.push("  $key=${value.to_json()}")
-    }
-    out
-}
-
-priv fn run() -> () needs { std.sys.Stdio } fails { json_stream.Error, std.sys.IoError } {
-    let s = json_stream.Streamer.with_snapshot(json_stream.Limits.new())
+/// What `main` prints: each chunk as it arrives, then the document as it
+/// reads at that point.
+pub fn output() -> str fails { partial_json.Error } {
+    let out = ""
+    let s = partial_json.Streamer.with_snapshot(partial_json.Limits.new())
     for chunk in chunks() {
         s.feed(chunk)?
         let _ = s.advance()?
-        std.sys.Stdio.write_out("${describe(s)}\n")?
+        out.push("chunk  $chunk\n")
+        if s.snapshot() is .Some(doc) {
+            out.push("reads  ${doc.to_json()}\n")
+        }
     }
     // No more input: a document that is cut short would be an error here.
     s.finish()?
     let _ = s.advance()?
-    let .Some(call) = s.snapshot() else { return }
-    std.sys.Stdio.write_out("final: ${call.to_json()}\n")?
+    out
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    try { run()?; 0 } catch {
-        json_stream.Error { .. } => {
-            std.sys.Stdio.eprintln("tool_call: invalid JSON")
-            1
-        },
+    try { std.sys.Stdio.write_out(output()?)?; 0 } catch {
+        partial_json.Error { .. } => 1,
         std.sys.IoError { .. } => 2,
     }
 }

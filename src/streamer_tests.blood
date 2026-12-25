@@ -1,4 +1,4 @@
-namespace json_stream
+namespace partial_json
 
 test "events of a document fed in three chunks" {
     let s = Streamer.new(Limits.new())

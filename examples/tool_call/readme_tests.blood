@@ -1,0 +1,22 @@
+namespace tool_call
+
+// Keeps the README honest: what it shows must be what the examples are and
+// print. Run from the repository root.
+
+test "README shows the real output of this example" {
+    provide { std.sys.Host } {
+        let readme = std.sys.Fs.read_text("README.md")?
+        let printed = output()?
+        assert printed.len() > 300
+        assert readme.contains("```text\n$printed```")
+    }
+}
+
+test "README shows the short example as it is in examples/short" {
+    provide { std.sys.Host } {
+        let readme = std.sys.Fs.read_text("README.md")?
+        let source = std.sys.Fs.read_text("examples/short/main.blood")?
+        assert source.lines().len() <= 15
+        assert readme.contains("```blood\n$source```")
+    }
+}

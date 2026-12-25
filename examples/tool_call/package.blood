@@ -4,7 +4,8 @@ Package {
     version: "0.1.0"
     entry: "tool_call.main"
     caps: [.Stdio]
+    test_caps: [.Fs]
     deps: [
-        Dep { name: "json_stream", source: .Path { path: "../.." } }
+        Dep { name: "partial_json", source: .Path { path: "../.." } }
     ]
 }
