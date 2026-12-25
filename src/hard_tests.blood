@@ -4,6 +4,7 @@ namespace json_stream
 // two helpers the parser leans on: the UTF-8 check and the key set.
 
 /// A small xorshift generator, the same one the Rust tests use.
+@derive(Copy)
 struct Rng { state: u64 }
 
 @overflow(wrap)

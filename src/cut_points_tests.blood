@@ -279,8 +279,12 @@ test "a root number or literal shows only when complete" {
     for doc in ["true", "false", "null"] {
         let input = std.bytes.of_str(doc)
         for cut in 1..=input.len() {
-            let want = if cut == input.len() { doc.clone() } else { "-" }
-            assert snapshot_of(input[0..cut]) == want
+            let got = snapshot_of(input[0..cut])
+            if cut == input.len() {
+                assert got == doc
+            } else {
+                assert got == "-"
+            }
         }
     }
     // A number at the root is complete only at `finish` or at the next byte.

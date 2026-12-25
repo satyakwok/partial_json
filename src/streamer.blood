@@ -330,7 +330,7 @@ pub struct Streamer {
 /// A streamer that returns events.
 pub fn Streamer.new(limits: Limits) -> Streamer {
     Streamer {
-        limits,
+        limits: limits.clone(),
         buf: std.bytes.Bytes.new(),
         pos: 0,
         base: 0,

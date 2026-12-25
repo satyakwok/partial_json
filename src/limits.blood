@@ -5,7 +5,7 @@ namespace json_stream
 ///
 /// Start from `Limits.new()`, `Limits.conservative()` or `Limits.permissive()`
 /// and change single fields: `Limits { max_depth: 8, ..Limits.new() }`.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Limits {
     /// Size of the whole input, in bytes.
     pub max_input_bytes: u64
