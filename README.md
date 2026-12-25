@@ -4,6 +4,8 @@ Read JSON while it is still arriving. For [Blood](https://github.com/anomalyco/b
 
 [![ci](https://github.com/satyakwok/partial_json/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/satyakwok/partial_json/actions/workflows/ci.yml)
 
+[Try it in your browser](https://satyakwok.github.io/partial_json/). It runs this parser on your own JSON.
+
 ## What you get
 
 A model sends tool call arguments a few bytes at a time. After each chunk

@@ -1,0 +1,39 @@
+namespace live_demo
+
+/// Feeds `text` to one streamer in chunks of `size` bytes. Returns one line
+/// per chunk: `=` and the document so far, or `=` alone when nothing shows
+/// yet. An error ends it with a line of `!`, the
+/// document, a tab and the message.
+fn run(text: [u8], size: u64) -> str {
+    let out = ""
+    let s = partial_json.Streamer.with_snapshot(partial_json.Limits.new())
+    try {
+        let at: u64 = 0
+        while at < text.len() {
+            let end = if text.len() - at > size { at + size } else { text.len() }
+            s.feed(text[at..end])?
+            let _ = s.advance()?
+            out.push("=")
+            if s.snapshot() is .Some(doc) { out.push(doc.to_json()) }
+            out.push("\n")
+            at = end
+        }
+        s.finish()?
+        let _ = s.advance()?
+    } catch { e => {
+        // What was read before the error still counts. JSON text holds no tab.
+        out.push("!")
+        if s.snapshot() is .Some(doc) { out.push(doc.to_json()) }
+        out.push("\t${e.message()}\n")
+    } }
+    out
+}
+
+/// Writes the lines of `run` to `out`, as much as fits. Returns the whole
+/// length, so the page can ask again with more room.
+@export("demo_run")
+pub fn demo_run(text: [u8], size: u32, mut out: [u8]) -> u32 {
+    let lines = std.bytes.of_str(run(text, if size == 0 { 1 } else { size.to_u64() }))
+    let _ = std.slice.copy_bytes(mut out, lines)
+    lines.len().to_u32()
+}

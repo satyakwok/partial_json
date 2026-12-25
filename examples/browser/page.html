@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>partial_json live demo</title>
+<meta name="description" content="Watch a JSON document grow while its text is still arriving. The parser is written in Blood and runs in this page.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#170708);--ink:light-dark(#1d0d0f,#f7eaea);--soft:light-dark(#6d5457,#c3a5a8);--line:light-dark(#e6d5d7,#4a2529);--deep:light-dark(#6b0f1a,#3d0a11);--on:#fff3f3;--faint:#d9a0a6;--hot:light-dark(#c4122f,#ff8795);--mark:light-dark(#ffdfe3,#5c1a24)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+.pad{padding-inline:max(5vw,16px)}
+header{padding-block:28px 20px}
+h1{font-size:clamp(30px,5vw,46px);line-height:1.05;margin:0 0 10px;letter-spacing:-.02em;text-wrap:balance}
+p{margin:0;max-width:66ch}a{color:var(--hot)}
+.stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:400px}
+.stage>section{padding-block:20px 24px;display:flex;flex-direction:column;gap:12px}
+.in{background:var(--deep);color:var(--on);padding-left:max(5vw,16px);padding-right:28px}
+.out{border-block:1px solid var(--line);padding-right:max(5vw,16px);padding-left:28px}
+h2{font-size:17px;margin:0;font-weight:650}
+pre,textarea{font:15px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;flex:1}
+.in pre span{color:var(--faint);opacity:.6}
+.in pre b{font-weight:400;border-right:2px solid #fff;margin-right:-2px}
+.out mark{background:var(--mark);color:inherit;border-radius:3px}
+textarea{width:100%;background:#0003;color:inherit;border:1px solid var(--faint);border-radius:6px;padding:10px;resize:vertical;min-height:230px;font-size:16px}
+.say{font-size:15px;min-height:48px}.say b{font-weight:650}.bad{color:var(--hot)}
+.tools{display:flex;flex-wrap:wrap;gap:12px 22px;align-items:center;padding-block:18px}
+button,select{font:inherit;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
+select{background:var(--bg)}
+#play{background:var(--hot);border-color:var(--hot);color:light-dark(#fff,#2a060b);font-weight:650;min-width:92px}
+:focus-visible{outline:3px solid var(--hot);outline-offset:2px}.in :focus-visible{outline-color:#fff}
+label{display:flex;gap:10px;align-items:center}input[type=range]{accent-color:var(--hot);width:130px;min-height:44px}
+output{min-width:9ch;font-variant-numeric:tabular-nums}
+.facts{border-top:1px solid var(--line);padding-block:28px 48px;display:grid;gap:14px}
+code{font:.93em ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}.stage>section{padding-inline:16px}.in pre{min-height:150px}.out pre{min-height:230px}}
+</style>
+</head>
+<body>
+<header class="pad">
+<h1>Read JSON before it has all arrived</h1>
+<p>A model sends its answer in small pieces. <code>JSON.parse</code> has to wait for the last one. <a href="https://github.com/satyakwok/partial_json">partial_json</a> gives you the document after each piece.</p>
+</header>
+<main>
+<div class="stage">
+<section class="in"><h2 id="h-in">Text that has arrived</h2><pre id="text"></pre><textarea id="own" aria-labelledby="h-in" maxlength="2000" spellcheck="false" hidden></textarea><div class="say" id="native"></div></section>
+<section class="out"><h2>What you can read now</h2><pre id="doc"></pre><div class="say" id="state" role="status"></div></section>
+</div>
+<div class="tools pad">
+<button id="play">Pause</button><button id="step">Next piece</button><button id="again">Start over</button>
+<label for="which">Text <select id="which"></select></label>
+<label for="size">Piece <input id="size" type="range" min="1" max="32" value="6"><output id="sizeout" for="size"></output></label>
+</div>
+</main>
+<div class="facts pad">
+<p>The parser is written in <a href="https://github.com/anomalyco/blood">Blood</a> and runs here as WebAssembly. Nothing leaves this page. It parses all pieces at once, and the page then plays the result of each piece slowly.</p>
+<p>Strings grow as they arrive. A number shows when it is complete, because <code>12</code> may still become <code>123</code>. Broken JSON is an error with its place. It is never repaired.</p>
+<p>Experimental: Blood is pre-alpha and may break this.</p>
+</div>
+<script>
+{
+const $=id=>document.getElementById(id), enc=new TextEncoder(), dec=new TextDecoder();
+const texts={
+ 'Tool call':'{"name": "write_file", "arguments": {"path": "notes.md", "content": "# Plan\\n- read the RFC\\n- ship it", "append": false, "mode": 420}}',
+ 'Nested data':'{"city": "Jakarta", "days": [{"day": "Mon", "high": 32.5, "rain": true}, {"day": "Tue", "high": 31, "rain": false}], "note": "\u65e5\u672c\u8a9e and caf\u00e9 stay whole", "next": null}',
+ 'Broken JSON':'{"city": "Jakarta", "days": [1, 2, oops], "note": "never reached"}',
+ 'Your own text':''
+};
+const bytes=Uint8Array.from(atob('WASM_BASE64'),c=>c.charCodeAt(0));
+const lib=new WebAssembly.Instance(new WebAssembly.Module(bytes),{}).exports;
+lib.__wasm_call_ctors?.();
+const parse=(input,size)=>{
+  const n=input.length, p=lib.blood_alloc(Math.max(n,1),16)>>>0;
+  new Uint8Array(lib.memory.buffer).set(input,p);
+  let room=65536, out='';
+  for(;;){
+    const q=lib.blood_alloc(room,16)>>>0;
+    if(!p||!q) throw Error('out of memory');
+    const need=lib.demo_run(p,n,size,q,room)>>>0;
+    if(need<=room) out=dec.decode(new Uint8Array(lib.memory.buffer,q,need).slice());
+    lib.blood_free(q,room);
+    if(need<=room) break;
+    room=need;
+  }
+  lib.blood_free(p,n||1);
+  return out.split('\n').slice(0,-1);
+};
+// Lays out compact JSON without reading its numbers, so they stay as sent.
+const pretty=s=>{
+  let out='',deep=0,str=false;
+  const nl=()=>'\n'+'  '.repeat(deep);
+  for(let i=0;i<s.length;i++){
+    const c=s[i];
+    if(str){out+=c;if(c==='\\')out+=s[++i];else if(c==='"')str=false}
+    else if(c==='"'){str=true;out+=c}
+    else if(c==='{'||c==='['){if(s[i+1]==='}'||s[i+1]===']'){out+=c+s[++i]}else{deep++;out+=c+nl()}}
+    else if(c==='}'||c===']'){deep--;out+=nl()+c}
+    else out+=c===','?c+nl():c===':'?': ':c;
+  }
+  return out;
+};
+let input,lines,at=0,timer=0,on=true;
+const el=(tag,t)=>{const e=document.createElement(tag);e.textContent=t;return e};
+const size=()=>+$('size').value;
+const docAt=n=>n>0&&lines.length?pretty(lines[Math.min(n,lines.length)-1].slice(1).split('\t')[0]):'';
+const errorAt=n=>{const l=lines[n-1];return l&&l[0]==='!'?l.slice(l.indexOf('\t')+1):''};
+const pieces=()=>Math.ceil(input.length/size());
+// The end of the input can add an error line after the last piece.
+const last=()=>Math.max(pieces(),lines.length);
+const draw=()=>{
+  const got=Math.min(at*size(),input.length), part=new TextDecoder().decode(input.slice(0,got),{stream:true});
+  const all=dec.decode(input);
+  $('text').replaceChildren(el('b',part),el('span',all.slice(part.length)));
+  const now=docAt(at), was=docAt(at-1);
+  let a=0,z=0;
+  while(a<was.length&&a<now.length&&was[a]===now[a])a++;
+  while(z<was.length-a&&z<now.length-a&&was[was.length-1-z]===now[now.length-1-z])z++;
+  $('doc').replaceChildren(now.slice(0,a),el('mark',now.slice(a,now.length-z)),now.slice(now.length-z));
+  let native='works now';
+  try{JSON.parse(part)}catch(e){native='fails: '+e.message}
+  $('native').replaceChildren(el('b','JSON.parse '),native);
+  const err=errorAt(at), end=at>=last()&&!err;
+  $('state').className='say'+(err?' bad':'');
+  $('state').textContent=err?'Error: '+err:end?'Complete: all '+input.length+' bytes read.':got+' of '+input.length+' bytes';
+  $('play').textContent=on?'Pause':at>=stop()?'Replay':'Play';
+};
+const stop=()=>{const e=lines.findIndex(l=>l[0]==='!');return e<0?last():e+1};
+const tick=()=>{
+  clearTimeout(timer);
+  if(at<stop())at++; else on=false;
+  draw();
+  if(on)timer=setTimeout(tick,Math.max(90,size()*28));
+};
+const load=play=>{
+  clearTimeout(timer);
+  const own=$('which').value==='Your own text';
+  $('own').hidden=!own;$('text').hidden=own;
+  input=enc.encode(own?$('own').value:texts[$('which').value]);
+  lines=parse(input,size());at=0;on=play;
+  $('sizeout').textContent=size()+(size()===1?' byte':' bytes');
+  draw();
+  if(on)timer=setTimeout(tick,300);
+};
+for(const k in texts)$('which').append(el('option',k));
+$('own').value='{"try": "your own JSON here", "items": [1, 2, 3]}';
+$('play').onclick=()=>{if(on){on=false;clearTimeout(timer);draw()}else{if(at>=stop())at=0;on=true;tick()}};
+$('step').onclick=()=>{on=false;clearTimeout(timer);if(at<stop())at++;draw()};
+$('again').onclick=()=>load(true);
+$('which').onchange=$('size').oninput=$('own').oninput=()=>load(true);
+load(!matchMedia('(prefers-reduced-motion:reduce)').matches);
+}
+</script>
+</body>
+</html>

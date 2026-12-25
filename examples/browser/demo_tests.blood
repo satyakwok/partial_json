@@ -1,0 +1,14 @@
+namespace live_demo
+
+test "one line per chunk" {
+    assert run(std.bytes.of_str("{\"a\": 12}"), 4) == "={}\n={}\n={\"a\":12}\n"
+}
+
+test "an error ends it" {
+    let got = run(std.bytes.of_str("[1, x]"), 2)
+    assert got.contains("\n![1]\tunexpected byte at byte 4")
+}
+
+test "text that is cut short is an error at the end" {
+    assert run(std.bytes.of_str("[\"ab"), 9).starts_with("=[\"ab\"]\n!")
+}

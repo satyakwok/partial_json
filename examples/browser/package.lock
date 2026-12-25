@@ -1,0 +1,12 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "partial_json"
+      url: "https://github.com/satyakwok/partial_json.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "424dc2222453d633b3a9677af999c96608b9f4f7"
+      hash: "blake3:2b931c320ed1942efe04d1df1ba1ceb76238d82601bb2e424f6e490ec5dd8285"
+    }
+  ]
+}
