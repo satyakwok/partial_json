@@ -1,0 +1,136 @@
+namespace live_file
+
+/// Calls `show` with each new piece of the "content" argument as it arrives.
+/// Stops when `show` returns false. Reads the first tool call only.
+fn watch(client: openrouter.Client, chat: openrouter.Chat, show: str -> bool)
+    needs { openrouter.Transport, std.sys.Clock } fails { openrouter.Error, partial_json.Error } {
+    let args = partial_json.Streamer.with_snapshot(partial_json.Limits.new())
+    let shown: u64 = 0
+    let open = true
+    let bad: Option<partial_json.Error> = .None
+    let _ = client.stream(chat) { chunk =>
+        for choice in chunk.choices {
+            for call in choice.delta.tool_calls ?? [] {
+                if call.index != 0 { continue }
+                if call.function is .Some(f) {
+                    match try add(mut args, f.arguments ?? "", shown) {
+                        .Ok(text) => {
+                            shown += text.len()
+                            if !text.is_empty() { open = show(text) }
+                            if !open { return false }
+                        }
+                        .Err(e) => { bad = .Some(e); return false }
+                    }
+                }
+            }
+        }
+        true
+    }?
+    if bad is .Some(e) { fail e }
+    if !open { return }
+    // The stream ended. Arguments that are cut short are an error here.
+    args.finish()?
+    let _ = args.advance()?
+}
+
+/// Feeds one part and returns the text of "content" after the first `from` bytes.
+priv fn add(mut args: partial_json.Streamer, part: str, from: u64) -> str fails { partial_json.Error } {
+    args.feed(part)?
+    let _ = args.advance()?
+    let .Some(doc) = args.snapshot() else { return "" }
+    let .Some(content) = doc.get("content") else { return "" }
+    let text = content.as_str() ?? ""
+    text[from..text.len()].clone()
+}
+
+/// Sends each part as one tool call event, then [DONE]. No network, no key.
+priv layer Fake(parts: Vec<str>): openrouter.Transport {
+    fn send(_request: openrouter.Request, receive: (openrouter.Head, [u8]) -> bool) -> openrouter.Head fails { openrouter.Error } {
+        let head = openrouter.Head { status: 200, headers: openrouter.Headers { items: [
+            openrouter.Header { name: "Content-Type", value: "text/event-stream" }
+        ] } }
+        for part in parts {
+            let event = "data: {\"id\":\"1\",\"model\":\"fake\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"${quoted(part)}\"}}]}}]}\n\n"
+            if !receive(head, std.bytes.of_str(event)) { return head }
+        }
+        let _ = receive(head, std.bytes.of_str("data: [DONE]\n\n"))
+        head
+    }
+}
+
+/// Escapes `part` so it can sit inside a JSON string.
+priv fn quoted(part: str) -> str {
+    part.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+/// The arguments of a write_file call in 6 parts. One cut is inside a word,
+/// one is between the backslash and the n of a line break.
+fn sample() -> Vec<str> {
+    [
+        "{\"path\": \"hello.txt\", \"con",
+        "tent\": \"Hello fr",
+        "om Jak",
+        "arta\\",
+        "nBring an um",
+        "brella\"}",
+    ]
+}
+
+fn chat() -> openrouter.Chat {
+    openrouter.Chat.prompt("fake", "Write hello.txt")
+}
+
+pub fn main() fails { openrouter.Error, partial_json.Error, std.sys.IoError } {
+    provide { std.sys.Host, Fake(sample()) } {
+        watch(openrouter.Client {}, chat()) { piece =>
+            (try std.sys.Stdio.write_out(piece)) is .Ok(_)
+        }?
+        std.sys.Stdio.write_out("\n")?
+    }
+}
+
+/// Runs `watch` over `parts`. Returns the pieces joined by "|", then the
+/// result: "ok" or "json error".
+priv fn run(parts: Vec<str>, most: u64) -> str needs { std.sys.Clock } fails { openrouter.Error } {
+    provide { Fake(parts) } {
+        let seen = ""
+        let count: u64 = 0
+        let result = try {
+            watch(openrouter.Client {}, chat()) { piece =>
+                if count > 0 { seen.push("|") }
+                seen.push(piece)
+                count += 1
+                count < most
+            }?
+            "ok"
+        } catch {
+            partial_json.Error { .. } => "json error",
+            _ => ?,
+        }
+        "$seen -> $result"
+    }
+}
+
+test "live_file: pieces arrive in order and nothing is lost" {
+    provide { std.sys.Host } {
+        assert run(sample(), 100)? == "Hello fr|om Jak|arta|\nBring an um|brella -> ok"
+    }
+}
+
+test "live_file: the reader can stop early" {
+    provide { std.sys.Host } {
+        assert run(sample(), 2)? == "Hello fr|om Jak -> ok"
+    }
+}
+
+test "live_file: bad JSON is an error" {
+    provide { std.sys.Host } {
+        assert run(["{\"content\": \"ab", "c\" \"x\"}"], 100)? == "ab -> json error"
+    }
+}
+
+test "live_file: JSON that is cut short is an error" {
+    provide { std.sys.Host } {
+        assert run(["{\"content\": \"ab", "c"], 100)? == "ab|c -> json error"
+    }
+}

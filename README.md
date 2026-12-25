@@ -52,6 +52,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 It prints `{"city":"Jak"}`. Run it with `blood run short.main`. A test
 compares this block with `examples/short/main.blood`.
 
+[examples/openrouter](examples/openrouter) shows the file a model is writing
+while its tool call is still arriving. It runs offline, with no key.
+
 ## Why use it
 
 - **Strict.** Invalid JSON is an error with its byte offset, line and

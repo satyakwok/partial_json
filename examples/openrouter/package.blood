@@ -1,0 +1,18 @@
+/// Shows the file a model is writing while its tool call is still arriving.
+/// Not a workspace member: it needs network packages, the library does not.
+Package {
+    name: "live_file"
+    version: "0.1.0"
+    entry: "live_file.main"
+    deps: [
+        Dep { name: "openrouter", source: .Git { url: "https://github.com/oieduardorabelo/openrouter-blood-sdk.git", tag: "v0.0.3" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "partial_json", source: .Git { url: "https://github.com/satyakwok/partial_json.git", tag: "v0.1.0" } }
+    ]
+    grants: [
+        Grant { via: ["openrouter", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["openrouter", "http.tls"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["openrouter", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["openrouter", "http", "tls"], caps: [.Fs] }
+        Grant { via: ["openrouter", "http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
