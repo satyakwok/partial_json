@@ -187,7 +187,8 @@ fn run_snapshot(input: [u8], limits: Limits, sizes: [u64]) -> str needs { std.te
 /// The snapshot after feeding `prefix` in one chunk and calling `advance`.
 fn snapshot_of(prefix: [u8]) -> str {
     let s = Streamer.with_snapshot(Limits.new())
-    let _ = try { s.feed(prefix)?; let _ = s.advance()?; 0 } catch { _ => 1 }
+    let ok: u64 = try { s.feed(prefix)?; let _ = s.advance()?; 0 } catch { _ => 1 }
+    let _ = ok
     snapshot_text(s)
 }
 

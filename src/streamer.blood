@@ -931,9 +931,11 @@ priv fn Streamer.plain_run(mut s: Streamer, max: u64, kind: LimitKind) -> bool f
     let i = start
     let bad: u64 = 0
     let special = false
+    let looked: u64 = 0
     let d = s.buf.view_of()
     while i < end {
         let b = d[i]
+        looked += 1
         if b == '"' || b == '\\' || b < 0x20 {
             special = true
             break
@@ -942,6 +944,7 @@ priv fn Streamer.plain_run(mut s: Streamer, max: u64, kind: LimitKind) -> bool f
             i += 1
         } else {
             let class = utf8_class(d, i, end)
+            looked += min_u64(end - i, 4) - 1
             if class == UTF8_INVALID {
                 bad = 1
                 break
@@ -954,7 +957,8 @@ priv fn Streamer.plain_run(mut s: Streamer, max: u64, kind: LimitKind) -> bool f
         }
     }
     let valid = i - start
-    s.inspected += valid + 4
+    // The valid bytes are looked at once more when they are copied out.
+    s.inspected += looked + valid
 
     // Report the limit after the character that holds the first byte over it.
     let room = sat_sub(max, s.tok_decoded)

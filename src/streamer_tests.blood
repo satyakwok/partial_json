@@ -17,3 +17,301 @@ test "check agrees on small documents" {
     assert check("{\"a\":[true,null,\"x\"]}", Limits.new()) == "{@0 K61 [@5 T Z S78 ]@19 }@20|ok|{\"a\":[true,null,\"x\"]}"
     assert check("[1,]", Limits.new()) == "[@0 N1|err UnexpectedByte 3 1 4 ${hex("$[1]")}|-"
 }
+
+fn next_text(mut s: Streamer) -> str {
+    let out = ""
+    try { push_event(mut out, s.next_event()?) } catch { e => { out = show_error(e) } }
+    out
+}
+
+fn advance_text(mut s: Streamer) -> str {
+    let out = ""
+    try { push_event(mut out, s.advance()?) } catch { e => { out = show_error(e) } }
+    out
+}
+
+fn feed_text(mut s: Streamer, chunk: [u8]) -> str {
+    try { s.feed(chunk)?; "ok" } catch { e => show_error(e) }
+}
+
+fn finish_text(mut s: Streamer) -> str {
+    try { s.finish()?; "ok" } catch { e => show_error(e) }
+}
+
+test "defaults are the Rust defaults" {
+    let d = Limits.new()
+    assert d.max_input_bytes == 1 << 20
+    assert d.max_depth == 64
+    assert d.max_string_bytes == 256 << 10
+    assert d.max_key_bytes == 16 << 10
+    assert d.max_number_bytes == 256
+    assert d.max_array_items == 100_000
+    assert d.max_object_members == 100_000
+    assert d.max_total_nodes == 200_000
+    assert d.max_total_decoded_string_bytes == 1 << 20
+    let c = Limits.conservative()
+    assert c.max_input_bytes == 64 << 10 && c.max_depth == 32 && c.max_string_bytes == 16 << 10
+    assert c.max_key_bytes == 1 << 10 && c.max_number_bytes == 64 && c.max_array_items == 4_096
+    assert c.max_object_members == 4_096 && c.max_total_nodes == 16_384
+    assert c.max_total_decoded_string_bytes == 64 << 10
+    let p = Limits.permissive()
+    assert p.max_input_bytes == 64 << 20 && p.max_depth == 128 && p.max_string_bytes == 16 << 20
+    assert p.max_key_bytes == 256 << 10 && p.max_number_bytes == 1_024 && p.max_array_items == 5_000_000
+    assert p.max_object_members == 5_000_000 && p.max_total_nodes == 10_000_000
+    assert p.max_total_decoded_string_bytes == 64 << 20
+}
+
+test "byte-order mark split one two and two one" {
+    let bom_error = "-|err InvalidUtf8 0 1 1 24"
+    let input = b"\xEF\xBB\xBF{}"
+    assert run_events(input, Limits.new(), [1, 2, WHOLE], .EachFeed) == bom_error
+    assert run_events(input, Limits.new(), [2, 1, WHOLE], .EachFeed) == bom_error
+    assert run_events(input, Limits.new(), [1], .EachFeed) == bom_error
+    assert run_events(input, Limits.new(), [3], .EachFeed) == bom_error
+    // Before the third byte arrives, the mark is not decided yet.
+    let s = Streamer.new(Limits.new())
+    s.feed(b"\xEF\xBB")?
+    assert next_text(mut s) == "NEED"
+    s.feed(b"\xBF")?
+    assert next_text(mut s) == "err InvalidUtf8 0 1 1 24"
+}
+
+test "bytes past the input limit are dropped, not stored" {
+    let limits = Limits { max_input_bytes: 5, ..Limits.new() }
+    let s = Streamer.new(limits)
+    let spaces: Vec<u8> = []
+    for _ in 0..1000 { spaces.push(' ') }
+    s.feed(spaces)?
+    s.feed(spaces)?
+    assert s.buf.len() - s.pos == 6
+    assert run_events("[1234]", limits, [1], .EachFeed) == "[@0 N1234|err Limit.InputBytes 5 1 6 24"
+}
+
+fn check_truncated(input: [u8]) needs { std.test.Asserts } fails { Error } {
+    let s = Streamer.new(Limits.new())
+    s.feed(input)?
+    let events = ""
+    pull(mut s, mut events, WHOLE)?
+    std.test.assert_eq_str("needs more data", next_text(mut s), "NEED")
+    s.finish()?
+    let result = try {
+        loop {
+            let e = s.next_event()?
+            if e is .Eof { break }
+            std.test.assert_msg(!(e is .NeedMoreData), "NeedMoreData after finish")
+            push_event(mut events, e)
+        }
+        "ok"
+    } catch { e => show_error(e) }
+    if events.len() == 0 { events = "-" }
+    std.test.assert_eq_str("same as fed whole", "$events|$result", run_events(input, Limits.new(), [WHOLE], .AtEnd))
+}
+
+test "truncated input needs more data until finish" {
+    check_truncated("")?
+    check_truncated(" ")?
+    check_truncated("[")?
+    check_truncated("{\"a\"")?
+    check_truncated("{\"a\":")?
+    check_truncated("\"ab")?
+    check_truncated("\"a\\")?
+    check_truncated("\"\\u00")?
+    check_truncated("\"\\ud83d")?
+    check_truncated("\"\\ud83d\\")?
+    check_truncated("\"\\ud83d\\u")?
+    check_truncated("tru")?
+    check_truncated("-")?
+    check_truncated("12")?
+    check_truncated(b"\"\xC3")?
+    check_truncated("[1]")?
+}
+
+test "empty input is unexpected end at zero" {
+    let s = Streamer.new(Limits.new())
+    s.finish()?
+    assert next_text(mut s) == "err UnexpectedEof 0 1 1 24"
+}
+
+test "complete root waits for finish then Eof repeats" {
+    let s = Streamer.new(Limits.new())
+    s.feed("[] ")?
+    assert next_text(mut s) == "[@0"
+    assert next_text(mut s) == "]@1"
+    assert next_text(mut s) == "NEED"
+    s.feed("\n x")?
+    assert next_text(mut s) == "err TrailingData 5 2 2 24"
+
+    let n = Streamer.new(Limits.new())
+    n.feed("7")?
+    assert next_text(mut n) == "NEED"
+    n.finish()?
+    n.finish()?
+    assert next_text(mut n) == "N7"
+    for _ in 0..3 {
+        assert next_text(mut n) == "EOF"
+        assert advance_text(mut n) == "EOF"
+    }
+}
+
+test "errors are sticky in every method" {
+    let s = Streamer.with_snapshot(Limits.new())
+    s.feed("[1, x")?
+    assert next_text(mut s) == "[@0"
+    let err = advance_text(mut s)
+    assert err == "err UnexpectedByte 4 1 5 ${hex("$[1]")}"
+    assert next_text(mut s) == err
+    assert advance_text(mut s) == err
+    assert feed_text(mut s, "]") == err
+    assert finish_text(mut s) == err
+    // The snapshot stays as it was.
+    assert snapshot_text(s) == "[1]"
+}
+
+test "feed after finish is an error and sticky" {
+    for chunk in ["", "]"] {
+        let s = Streamer.new(Limits.new())
+        s.feed("[1,\n 2")?
+        s.finish()?
+        let err = feed_text(mut s, chunk)
+        assert err == "err FeedAfterFinish 6 2 3 -"
+        assert next_text(mut s) == err
+        assert finish_text(mut s) == err
+        let message = try { s.feed("")?; "" } catch { e => e.message() }
+        assert message == "input fed after finish at byte 6, line 2, column 3"
+    }
+}
+
+test "feed after finish counts dropped bytes" {
+    let s = Streamer.new(Limits { max_input_bytes: 2, ..Limits.new() })
+    s.feed("[\n1,\n\n2")?
+    s.finish()?
+    assert feed_text(mut s, "x") == "err FeedAfterFinish 7 4 2 -"
+}
+
+test "error messages" {
+    let s = Streamer.new(Limits { max_depth: 1, ..Limits.new() })
+    s.feed("{\"a\":[")?
+    let message = try { let _ = s.advance()?; "" } catch { e => e.message() }
+    assert message == "limit exceeded: nesting depth at byte 5, line 1, column 6, path: $.a"
+    let t = Streamer.new(Limits.new())
+    t.feed("[1,\n x]")?
+    let other = try { let _ = t.advance()?; "" } catch { e => e.message() }
+    assert other == "unexpected byte at byte 5, line 2, column 2, path: $[1]"
+}
+
+test "a character cut short in a string fails before finish" {
+    // The quote after a lead byte decides it: no need to wait for finish.
+    let want = "err InvalidUtf8 2 1 3 24"
+    let a = Streamer.new(Limits.new())
+    a.feed(b"\"a\xC3")?
+    a.feed("\"")?
+    assert next_text(mut a) == want
+    let b = Streamer.new(Limits.new())
+    b.feed(b"\"a\xC3\"")?
+    assert next_text(mut b) == want
+}
+
+test "parsed bytes are dropped" {
+    // 1 MiB of array items, fed 10 bytes at a time and drained each time:
+    // the buffer never holds more than a few chunks.
+    let limits = Limits { max_input_bytes: 4 << 20, max_array_items: 1 << 20, max_total_nodes: 1 << 20, ..Limits.new() }
+    let s = Streamer.new(limits)
+    s.feed("[")?
+    let peak: u64 = 0
+    let chunk = "12345678, "
+    for _ in 0..(1 << 20) / chunk.len() {
+        s.feed(chunk)?
+        if s.buf.len() > peak { peak = s.buf.len() }
+        loop {
+            let e = s.next_event()?
+            if e is .NeedMoreData { break }
+        }
+    }
+    assert peak <= 4 * chunk.len()
+}
+
+test "a partly parsed buffer is compacted" {
+    // The caller stops pulling with a few bytes left, so every feed finds a
+    // parsed head and an unparsed tail in the buffer.
+    let limits = Limits { max_input_bytes: 4 << 20, max_array_items: 1 << 20, max_total_nodes: 1 << 20, ..Limits.new() }
+    let s = Streamer.new(limits)
+    s.feed("[")?
+    let chunk = "11, 22, 33, "
+    let peak: u64 = 0
+    for _ in 0..10_000 {
+        s.feed(chunk)?
+        if s.buf.len() > peak { peak = s.buf.len() }
+        while s.buf.len() - s.pos > 4 {
+            let e = s.next_event()?
+            assert !(e is .NeedMoreData)
+        }
+    }
+    assert peak <= chunk.len() + 8
+}
+
+/// A 1 MiB string of mixed text, escapes and characters of 2, 3 and 4 bytes.
+fn long_string(size: u64) -> str {
+    let out = "\""
+    let pieces = ["plain text ", "\\n", "\\\"", "\u{e9}", "\u{20ac}", "\u{1f600}", "\\u00e9"]
+    let i: u64 = 0
+    while out.len() < size {
+        out.push(pieces[i % pieces.len()])
+        i += 1
+    }
+    out.push("\"")
+    out
+}
+
+test "one byte at a time is linear" {
+    let input = std.bytes.of_str(long_string(1 << 20))
+    let n = input.len()
+    let limits = Limits { max_input_bytes: 2 << 20, max_string_bytes: 2 << 20, max_total_decoded_string_bytes: 2 << 20, ..Limits.new() }
+
+    let s = Streamer.new(limits)
+    let strings: u64 = 0
+    for i in 0..n {
+        s.feed(input[i..i + 1])?
+        loop {
+            let e = s.next_event()?
+            if e is .NeedMoreData { break }
+            assert e is .String(_)
+            strings += 1
+        }
+    }
+    s.finish()?
+    assert next_text(mut s) == "EOF"
+    assert strings == 1
+    assert s.inspected <= 4 * n + 64
+
+    let t = Streamer.with_snapshot(limits)
+    for i in 0..n {
+        t.feed(input[i..i + 1])?
+        let _ = t.advance()?
+    }
+    t.finish()?
+    let _ = t.advance()?
+    assert t.inspected <= 4 * n + 64
+    let whole = Streamer.with_snapshot(limits)
+    whole.feed(input)?
+    whole.finish()?
+    let _ = whole.advance()?
+    assert snapshot_text(t) == snapshot_text(whole)
+    assert whole.inspected <= 3 * n + 64
+}
+
+test "four byte characters one byte at a time stay within the bound" {
+    // The costly case: each character is looked at again as each of its
+    // bytes arrives.
+    let text = "\""
+    for _ in 0..20_000 { text.push("\u{1f600}") }
+    text.push("\"")
+    let input = std.bytes.of_str(text)
+    let s = Streamer.with_snapshot(Limits.new())
+    for i in 0..input.len() {
+        s.feed(input[i..i + 1])?
+        let _ = s.advance()?
+    }
+    s.finish()?
+    assert advance_text(mut s) == "EOF"
+    assert s.inspected <= 4 * input.len() + 64
+}

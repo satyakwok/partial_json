@@ -1,0 +1,224 @@
+namespace json_stream
+
+fn expect_snapshot(prefix: [u8], want: str) needs { std.test.Asserts } {
+    std.test.assert_eq_str("snapshot of ${hex(prefix)}", snapshot_of(prefix), want)
+}
+
+test "snapshot table" {
+    // Before the root value.
+    expect_snapshot("", "-")
+    expect_snapshot("  \n", "-")
+    // Open containers.
+    expect_snapshot("[", "[]")
+    expect_snapshot("{", "{}")
+    expect_snapshot("[[{", "[[{}]]")
+    // A key appears when its value starts.
+    expect_snapshot("{\"a", "{}")
+    expect_snapshot("{\"a\"", "{}")
+    expect_snapshot("{\"a\": ", "{}")
+    expect_snapshot("{\"a\": \"", "{\"a\":\"\"}")
+    expect_snapshot("{\"a\": [", "{\"a\":[]}")
+    // A string grows. Partial escapes are held back.
+    expect_snapshot("\"ab", "\"ab\"")
+    expect_snapshot("\"ab\\", "\"ab\"")
+    expect_snapshot("\"ab\\n", "\"ab\\n\"")
+    expect_snapshot("\"ab\\u", "\"ab\"")
+    expect_snapshot("\"ab\\u0", "\"ab\"")
+    expect_snapshot("\"ab\\u00", "\"ab\"")
+    expect_snapshot("\"ab\\u00e", "\"ab\"")
+    expect_snapshot("\"ab\\u00e9", "\"ab\u{e9}\"")
+    expect_snapshot("\"ab\\ud83d", "\"ab\"")
+    expect_snapshot("\"ab\\ud83d\\", "\"ab\"")
+    expect_snapshot("\"ab\\ud83d\\ude0", "\"ab\"")
+    expect_snapshot("\"ab\\ud83d\\ude00", "\"ab\u{1f600}\"")
+    // A split UTF-8 character is held back.
+    expect_snapshot(b"\"a\xC3", "\"a\"")
+    expect_snapshot(b"\"a\xC3\xA9", "\"a\u{e9}\"")
+    expect_snapshot(b"\"a\xF0\x9F", "\"a\"")
+    expect_snapshot(b"\"a\xF0\x9F\x98", "\"a\"")
+    expect_snapshot(b"\"a\xF0\x9F\x98\x80", "\"a\u{1f600}\"")
+    // Numbers only when complete.
+    expect_snapshot("-", "-")
+    expect_snapshot("12", "-")
+    expect_snapshot("[-", "[]")
+    expect_snapshot("[1", "[]")
+    expect_snapshot("[1.", "[]")
+    expect_snapshot("[1e", "[]")
+    expect_snapshot("[1e+", "[]")
+    expect_snapshot("[12", "[]")
+    expect_snapshot("[12,", "[12]")
+    expect_snapshot("[12]", "[12]")
+    expect_snapshot("{\"a\":1", "{}")
+    expect_snapshot("{\"a\":1,", "{\"a\":1}")
+    // Literals only when complete.
+    expect_snapshot("[tru", "[]")
+    expect_snapshot("[true", "[true]")
+    expect_snapshot("[nul", "[]")
+    expect_snapshot("[null", "[null]")
+    expect_snapshot("{\"a\":fals", "{}")
+    // Nested.
+    expect_snapshot("{\"a\":{\"b\":[1,{\"c\":\"d", "{\"a\":{\"b\":[1,{\"c\":\"d\"}]}}")
+    // After an error the snapshot stays as it was.
+    expect_snapshot("[\"abc\" x", "[\"abc\"]")
+    expect_snapshot("{\"a\":1,\"a\":", "{\"a\":1}")
+
+    // A root number appears at finish.
+    let s = Streamer.with_snapshot(Limits.new())
+    s.feed("12")?
+    assert advance_text(mut s) == "NEED"
+    assert s.snapshot() is .None
+    s.finish()?
+    assert advance_text(mut s) == "EOF"
+    assert snapshot_text(s) == "12"
+    // Without snapshot there is none.
+    let plain = Streamer.new(Limits.new())
+    plain.feed("[1]")?
+    let _ = plain.advance()?
+    assert plain.snapshot() is .None
+}
+
+test "reads on a value" {
+    let s = Streamer.with_snapshot(Limits.new())
+    s.feed("{\"s\":\"h\\u00e9\",\"n\":-12.5e+3,\"i\":42,\"neg\":-7,\"big\":123456789012345678901234567890,\"t\":true,\"f\":false,\"z\":null,\"a\":[1,[2],\"x\"],\"o\":{}}")?
+    s.finish()?
+    assert advance_text(mut s) == "EOF"
+    let .Some(root) = s.snapshot() else { fail std.NotFound {} }
+    assert root.kind() == .Object
+    assert root.len() == 10
+    let .Some(text) = root.get("s") else { fail std.NotFound {} }
+    assert text.kind() == .String
+    assert text.as_str() == .Some("h\u{e9}")
+    assert text.as_number() is .None && text.as_bool() is .None && text.as_f64() is .None
+    assert text.len() == 0 && text.item(0) is .None && text.key_at(0) is .None && text.get("s") is .None
+    let .Some(n) = root.get("n") else { fail std.NotFound {} }
+    assert n.kind() == .Number
+    assert n.as_number() == .Some("-12.5e+3")
+    assert n.as_f64() == .Some(-12500.0)
+    assert n.as_i64() is .None && n.as_u64() is .None && n.as_str() is .None
+    let .Some(i) = root.get("i") else { fail std.NotFound {} }
+    assert i.as_i64() == .Some(42) && i.as_u64() == .Some(42) && i.as_f64() == .Some(42.0)
+    let .Some(neg) = root.get("neg") else { fail std.NotFound {} }
+    assert neg.as_i64() == .Some(-7) && neg.as_u64() is .None
+    let .Some(big) = root.get("big") else { fail std.NotFound {} }
+    assert big.as_i64() is .None && big.as_u64() is .None
+    assert big.as_number() == .Some("123456789012345678901234567890")
+    let .Some(t) = root.get("t") else { fail std.NotFound {} }
+    assert t.kind() == .Bool && t.as_bool() == .Some(true)
+    let .Some(f) = root.get("f") else { fail std.NotFound {} }
+    assert f.as_bool() == .Some(false)
+    let .Some(z) = root.get("z") else { fail std.NotFound {} }
+    assert z.kind() == .Null && z.is_null() && !t.is_null() && z.as_bool() is .None
+    let .Some(a) = root.get("a") else { fail std.NotFound {} }
+    assert a.kind() == .Array && a.len() == 3
+    assert a.key_at(0) is .None && a.get("0") is .None
+    let .Some(first) = a.item(0) else { fail std.NotFound {} }
+    assert first.as_u64() == .Some(1)
+    let .Some(inner) = a.item(1) else { fail std.NotFound {} }
+    assert inner.to_json() == "[2]"
+    assert a.item(3) is .None
+    let .Some(o) = root.get("o") else { fail std.NotFound {} }
+    assert o.kind() == .Object && o.len() == 0 && o.key_at(0) is .None && o.item(0) is .None
+    assert root.get("missing") is .None
+    // An object is walked with len, key_at and item, in arrival order.
+    let keys = ""
+    for at in 0..root.len() {
+        let .Some(key) = root.key_at(at) else { fail std.NotFound {} }
+        let .Some(by_place) = root.item(at) else { fail std.NotFound {} }
+        let .Some(by_key) = root.get(key) else { fail std.NotFound {} }
+        assert by_place.to_json() == by_key.to_json()
+        keys.push(key)
+        keys.push(" ")
+    }
+    assert keys == "s n i neg big t f z a o "
+    assert root.key_at(10) is .None && root.item(10) is .None
+}
+
+test "a number too large for f64 is not returned as one" {
+    let s = Streamer.with_snapshot(Limits.new())
+    s.feed("[1e999, 1e-999, 18446744073709551615, 18446744073709551616, -9223372036854775808, -9223372036854775809]")?
+    s.finish()?
+    assert advance_text(mut s) == "EOF"
+    let .Some(root) = s.snapshot() else { fail std.NotFound {} }
+    let .Some(huge) = root.item(0) else { fail std.NotFound {} }
+    assert huge.as_f64() is .None
+    assert huge.as_number() == .Some("1e999")
+    let .Some(tiny) = root.item(1) else { fail std.NotFound {} }
+    assert tiny.as_f64() == .Some(0.0)
+    let .Some(max) = root.item(2) else { fail std.NotFound {} }
+    assert max.as_u64() == .Some(18_446_744_073_709_551_615) && max.as_i64() is .None
+    let .Some(over) = root.item(3) else { fail std.NotFound {} }
+    assert over.as_u64() is .None
+    let .Some(min) = root.item(4) else { fail std.NotFound {} }
+    assert min.as_i64() is .Some(_) && min.as_u64() is .None
+    let .Some(under) = root.item(5) else { fail std.NotFound {} }
+    assert under.as_i64() is .None
+}
+
+test "to_json escapes like the Rust writer" {
+    let s = Streamer.with_snapshot(Limits.new())
+    s.feed("[\"\\u0000\\u001f\\b\\f\\n\\r\\t\\\"\\\\\\/\\u007f\u{e9}\"]")?
+    s.finish()?
+    assert advance_text(mut s) == "EOF"
+    assert snapshot_text(s) == "[\"\\u0000\\u001f\\b\\f\\n\\r\\t\\\"\\\\/\u{7f}\u{e9}\"]"
+}
+
+/// A tool call whose `content` is a long string of many lines with escapes
+/// and characters of 2, 3 and 4 bytes.
+fn tool_call() -> str {
+    let out = "{\"name\":\"write_file\",\"arguments\":{\"path\":\"src/main.rs\",\"content\":\""
+    for i in 0..60 {
+        out.push("fn step_$i() {\\n\\tprintln!(\\\"h\u{e9}llo $i \u{2192} \\\\\\\\ \u{1f600}\\\");\\n}\\n")
+    }
+    out.push("\\u00e9\\ud83d\\ude00\\/end\"}}")
+    out
+}
+
+fn content_of(s: Streamer) -> Option<str> {
+    let root = s.snapshot()?
+    let arguments = root.get("arguments")?
+    let content = arguments.get("content")?
+    let text = content.as_str()?
+    .Some(text.to_owned())
+}
+
+test "tool call content grows and ends equal to the document fed whole" {
+    let input = std.bytes.of_str(tool_call())
+    let whole = Streamer.with_snapshot(Limits.new())
+    whole.feed(input)?
+    whole.finish()?
+    assert advance_text(mut whole) == "EOF"
+    let want = snapshot_text(whole)
+    assert want.len() > 3000
+    for size in 1..=50 {
+        let s = Streamer.with_snapshot(Limits.new())
+        let previous = ""
+        let at: u64 = 0
+        while at < input.len() {
+            let end = if at + size > input.len() { input.len() } else { at + size }
+            s.feed(input[at..end])?
+            at = end
+            assert advance_text(mut s) == "NEED"
+            if content_of(s) is .Some(now) {
+                assert now.starts_with(previous)
+                previous = now
+            }
+        }
+        s.finish()?
+        assert advance_text(mut s) == "EOF"
+        assert snapshot_text(s) == want
+    }
+    let _ = check(input, Limits.new())
+}
+
+test "a whole document is looked at about once" {
+    let input = std.bytes.of_str(tool_call())
+    let s = Streamer.new(Limits.new())
+    s.feed(input)?
+    s.finish()?
+    loop {
+        let e = s.next_event()?
+        if e is .Eof { break }
+        assert !(e is .NeedMoreData)
+    }
+    assert s.inspected <= 3 * input.len() + 64
+}
