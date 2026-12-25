@@ -1,0 +1,19 @@
+namespace json_stream
+
+test "events of a document fed in three chunks" {
+    let s = Streamer.new(Limits.new())
+    let events = ""
+    for chunk in ["{\"na", "me\": \"rel", "iakit\"}"] {
+        s.feed(chunk)?
+        pull(mut s, mut events, WHOLE)?
+    }
+    s.finish()?
+    push_event(mut events, s.next_event()?)
+    assert events == "{@0 K${hex("name")} S${hex("reliakit")} }@19 EOF"
+}
+
+test "check agrees on small documents" {
+    assert check("[1, 2]", Limits.new()) == "[@0 N1 N2 ]@5|ok|[1,2]"
+    assert check("{\"a\":[true,null,\"x\"]}", Limits.new()) == "{@0 K61 [@5 T Z S78 ]@19 }@20|ok|{\"a\":[true,null,\"x\"]}"
+    assert check("[1,]", Limits.new()) == "[@0 N1|err UnexpectedByte 3 1 4 ${hex("$[1]")}|-"
+}

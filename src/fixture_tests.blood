@@ -1,0 +1,52 @@
+namespace json_stream
+
+// Compares the streamer with reliakit-json's PushStreamer. The fixture
+// tests/fixtures/rust_push.tsv is the output of a small Rust program: one
+// line per case with limits, input (hex), events, result and final snapshot
+// (hex of compact JSON).
+
+const TIGHT: str = "max_depth=3,max_array_items=2,max_object_members=2,max_total_nodes=6,max_string_bytes=3,max_key_bytes=2,max_number_bytes=3,max_total_decoded_string_bytes=6"
+
+fn limits_of(spec: str) -> Limits fails { std.Malformed, std.Overflow } {
+    let l = Limits.new()
+    if spec == "default" { return l }
+    let text = if spec == "tight" { TIGHT } else { spec }
+    for part in text.split(",") {
+        let eq = part.find("=") ?? 0
+        let name = part[0..eq]
+        let v = std.num.parse_u64(part[eq + 1..])?
+        if name == "max_input_bytes" { l.max_input_bytes = v }
+        if name == "max_depth" { l.max_depth = v }
+        if name == "max_string_bytes" { l.max_string_bytes = v }
+        if name == "max_key_bytes" { l.max_key_bytes = v }
+        if name == "max_number_bytes" { l.max_number_bytes = v }
+        if name == "max_array_items" { l.max_array_items = v }
+        if name == "max_object_members" { l.max_object_members = v }
+        if name == "max_total_nodes" { l.max_total_nodes = v }
+        if name == "max_total_decoded_string_bytes" { l.max_total_decoded_string_bytes = v }
+    }
+    l
+}
+
+test "fixture: same events, errors and final value as the Rust PushStreamer" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("tests/fixtures/rust_push.tsv")?
+        let cases: u64 = 0
+        let ok: u64 = 0
+        for line in text.split("\n") {
+            if line.len() == 0 { continue }
+            let f = line.split("\t")
+            assert f.len() == 5
+            let limits = limits_of(f[0])?
+            let input: Vec<u8> = if f[1] == "-" { [] } else { unhex(f[1]) }
+            let value = if f[4] == "-" { "-" } else { std.text.from_utf8(unhex(f[4]))? }
+            let want = "${f[2]}|${f[3]}|$value"
+            let got = check(input, limits)
+            std.test.assert_eq_str("limits ${f[0]} input ${f[1]}", got, want)
+            cases += 1
+            if f[3] == "ok" { ok += 1 }
+        }
+        assert cases == 7310
+        assert ok == 935
+    }
+}

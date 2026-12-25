@@ -1,0 +1,234 @@
+namespace json_stream
+
+// Shared helpers for the tests. Events and errors are written as short text
+// so runs can be compared with each other and with the Rust fixture.
+
+fn hex(d: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..d.len() {
+        std.text.push_scalar(mut out, digits.byte((d[i] >> 4).to_u64()).to_u32())
+        std.text.push_scalar(mut out, digits.byte((d[i] & 15).to_u64()).to_u32())
+    }
+    out
+}
+
+fn unhex_digit(b: u8) -> u8 {
+    if b >= 'a' { b - 'a' + 10 } else { b - '0' }
+}
+
+fn unhex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push(unhex_digit(s.byte(i)) * 16 + unhex_digit(s.byte(i + 1)))
+        i += 2
+    }
+    out
+}
+
+fn limit_name(k: LimitKind) -> str {
+    match k {
+        .InputBytes => "InputBytes",
+        .Depth => "Depth",
+        .StringBytes => "StringBytes",
+        .KeyBytes => "KeyBytes",
+        .NumberBytes => "NumberBytes",
+        .ArrayItems => "ArrayItems",
+        .ObjectMembers => "ObjectMembers",
+        .TotalNodes => "TotalNodes",
+        .TotalDecodedStringBytes => "TotalDecodedStringBytes",
+    }
+}
+
+fn kind_name(k: ErrorKind) -> str {
+    match k {
+        .UnexpectedEof => "UnexpectedEof",
+        .UnexpectedByte => "UnexpectedByte",
+        .InvalidUtf8 => "InvalidUtf8",
+        .InvalidEscape => "InvalidEscape",
+        .InvalidUnicodeEscape => "InvalidUnicodeEscape",
+        .LoneSurrogate => "LoneSurrogate",
+        .UnescapedControlCharacter => "UnescapedControlCharacter",
+        .InvalidNumber => "InvalidNumber",
+        .DuplicateKey => "DuplicateKey",
+        .TrailingData => "TrailingData",
+        .FeedAfterFinish => "FeedAfterFinish",
+        .LimitExceeded(limit) => "Limit.${limit_name(limit)}",
+    }
+}
+
+/// `err Kind offset line column path`, with `-` for no path.
+fn show_error(e: Error) -> str {
+    let path = if e.path is .Some(p) { hex(p) } else { "-" }
+    "err ${kind_name(e.kind)} ${e.offset} ${e.line} ${e.column} $path"
+}
+
+fn push_event(mut out: str, e: Event) {
+    if out.len() > 0 { out.push(" ") }
+    match e {
+        .ArrayStart(at) => out.push("[@$at"),
+        .ArrayEnd(at) => out.push("]@$at"),
+        .ObjectStart(at) => out.push("{@$at"),
+        .ObjectEnd(at) => out.push("}@$at"),
+        .Key(k) => out.push("K${hex(k)}"),
+        .String(v) => out.push("S${hex(v)}"),
+        .Number(n) => out.push("N$n"),
+        .Bool(b) => out.push(if b { "T" } else { "F" }),
+        .Null => out.push("Z"),
+        .NeedMoreData => out.push("NEED"),
+        .Eof => out.push("EOF"),
+    }
+}
+
+/// How a run calls `next_event` between feeds.
+@derive(Copy, Eq, Show)
+enum Drain {
+    /// Until `NeedMoreData` after every feed.
+    EachFeed
+    /// Once after every feed.
+    OncePerFeed
+    /// Only after `finish`.
+    AtEnd
+}
+
+const WHOLE: u64 = 18_446_744_073_709_551_615
+
+/// The size of the chunk number `n` of an input with `left` bytes left.
+fn chunk_size(sizes: [u64], n: u64, left: u64) -> u64 {
+    let want = sizes[n % sizes.len()]
+    if want < 1 { 1 } else if want > left { left } else { want }
+}
+
+fn pull(mut s: Streamer, mut events: str, limit: u64) -> () fails { Error } {
+    let n: u64 = 0
+    while n < limit {
+        let e = s.next_event()?
+        if e is .NeedMoreData || e is .Eof { return }
+        push_event(mut events, e)
+        n += 1
+    }
+}
+
+fn drive_events(mut s: Streamer, mut events: str, input: [u8], sizes: [u64], drain: Drain) -> () needs { std.test.Asserts } fails { Error } {
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < input.len() {
+        let size = chunk_size(sizes, n, input.len() - at)
+        s.feed(input[at..at + size])?
+        at += size
+        n += 1
+        if drain == .EachFeed {
+            pull(mut s, mut events, WHOLE)?
+        } else if drain == .OncePerFeed {
+            pull(mut s, mut events, 1)?
+        }
+    }
+    s.finish()?
+    loop {
+        let e = s.next_event()?
+        if e is .Eof { break }
+        if e is .NeedMoreData {
+            std.test.fail_msg("NeedMoreData after finish")
+            break
+        }
+        push_event(mut events, e)
+    }
+    let again = s.next_event()?
+    std.test.assert_msg(again is .Eof, "Eof must repeat")
+}
+
+/// Feeds `input` in chunks of `sizes` (cycled), finishes, and pulls every
+/// event. Returns `events|result`. Also checks that an error is sticky.
+fn run_events(input: [u8], limits: Limits, sizes: [u64], drain: Drain) -> str needs { std.test.Asserts } {
+    let s = Streamer.new(limits)
+    let events = ""
+    let result = try { drive_events(mut s, mut events, input, sizes, drain)?; "ok" } catch {
+        e => {
+            let again = try { let _ = s.next_event()?; "ok" } catch { e2 => show_error(e2) }
+            std.test.assert_eq_str("error not sticky in next_event", again, show_error(e))
+            let fed = try { s.feed(" ")?; "ok" } catch { e3 => show_error(e3) }
+            std.test.assert_eq_str("error not sticky in feed", fed, show_error(e))
+            show_error(e)
+        }
+    }
+    if events.len() == 0 { events = "-" }
+    "$events|$result"
+}
+
+fn drive_snapshot(mut s: Streamer, input: [u8], sizes: [u64]) -> () needs { std.test.Asserts } fails { Error } {
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < input.len() {
+        let size = chunk_size(sizes, n, input.len() - at)
+        s.feed(input[at..at + size])?
+        at += size
+        n += 1
+        let e = s.advance()?
+        std.test.assert_msg(e is .NeedMoreData, "advance before finish must need more data")
+    }
+    s.finish()?
+    let e = s.advance()?
+    std.test.assert_msg(e is .Eof, "advance after finish must reach Eof")
+}
+
+fn snapshot_text(s: Streamer) -> str {
+    if s.snapshot() is .Some(v) { v.to_json() } else { "-" }
+}
+
+/// Feeds `input` to a streamer with a snapshot, calling `advance` after
+/// every chunk. Returns `result|snapshot as JSON`.
+fn run_snapshot(input: [u8], limits: Limits, sizes: [u64]) -> str needs { std.test.Asserts } {
+    let s = Streamer.with_snapshot(limits)
+    let result = try { drive_snapshot(mut s, input, sizes)?; "ok" } catch { e => show_error(e) }
+    "$result|${snapshot_text(s)}"
+}
+
+/// The snapshot after feeding `prefix` in one chunk and calling `advance`.
+fn snapshot_of(prefix: [u8]) -> str {
+    let s = Streamer.with_snapshot(Limits.new())
+    let _ = try { s.feed(prefix)?; let _ = s.advance()?; 0 } catch { _ => 1 }
+    snapshot_text(s)
+}
+
+/// The part before the first `|`.
+fn result_err(run: str) -> str {
+    let bar = run.find("|") ?? run.len()
+    run[0..bar].clone()
+}
+
+fn result_of(run: str) -> str {
+    let bar = run.find("|") ?? 0
+    run[bar + 1..].clone()
+}
+
+/// Runs `input` in many chunkings and call patterns and checks they all
+/// agree. Returns `events|result|final snapshot`.
+fn check(input: [u8], limits: Limits) -> str needs { std.test.Asserts } {
+    let base = run_events(input, limits, [WHOLE], .EachFeed)
+    let label = "input ${hex(input)}"
+    let plain: Vec<u64> = [1, 2, 3, 7, 64]
+    for size in plain {
+        std.test.assert_eq_str("$label chunk $size", run_events(input, limits, [size], .EachFeed), base)
+    }
+    let mixed: Vec<u64> = [5, 1, 9, 2, 13, 3, 1, 1, 30]
+    for drain in [Drain.EachFeed, Drain.OncePerFeed, Drain.AtEnd] {
+        std.test.assert_eq_str("$label chunk 1 $drain", run_events(input, limits, [1], drain), base)
+        std.test.assert_eq_str("$label mixed $drain", run_events(input, limits, mixed, drain), base)
+    }
+    for at in 1..input.len() {
+        std.test.assert_eq_str("$label split $at", run_events(input, limits, [at, WHOLE], .EachFeed), base)
+    }
+    let want = result_of(base)
+    let whole = run_snapshot(input, limits, [WHOLE])
+    let value = result_of(whole)
+    if want == "ok" {
+        std.test.assert_eq_str("$label snapshot chunk 1", run_snapshot(input, limits, [1]), whole)
+        std.test.assert_eq_str("$label snapshot mixed", run_snapshot(input, limits, mixed), whole)
+    } else {
+        std.test.assert_eq_str("$label snapshot error chunk 1", result_err(run_snapshot(input, limits, [1])), want)
+        std.test.assert_eq_str("$label snapshot error mixed", result_err(run_snapshot(input, limits, mixed)), want)
+    }
+    std.test.assert_eq_str("$label snapshot result", result_err(whole), want)
+    if want == "ok" { "$base|$value" } else { "$base|-" }
+}
