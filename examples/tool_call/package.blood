@@ -1,5 +1,7 @@
+/// Prints a tool call as it fills in, chunk by chunk.
 Package {
     name: "tool_call"
+    version: "0.1.0"
     entry: "tool_call.main"
     caps: [.Stdio]
     deps: [
